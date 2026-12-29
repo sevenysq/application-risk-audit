@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app_inspection_worker.config import WorkerSettings
-from app_inspection_worker.runtime import _dynamic_findings, execute_job, inspect_isolation
+from app_inspection_worker.runtime import _dynamic_findings, execute_job, inspect_isolation, payload_digest
 
 
 ISOLATED = WorkerSettings(
@@ -49,7 +49,7 @@ def make_job(tmp_path: Path, script: str, *, timeout: int = 5, target: str = "to
                 "artifact_id": "art-test",
                 "audit_id": "aud-test",
                 "nonce": "a" * 64,
-                "payload_digest": "b" * 64,
+                "payload_digest": payload_digest(payload),
                 "platform": platform,
                 "target": target,
                 "timeout_seconds": timeout,
@@ -86,6 +86,20 @@ def test_worker_refuses_without_separate_target_identity(tmp_path: Path) -> None
     assert "INSPECTION_SANDBOX_TARGET_USER is required" in result["error"]
 
 
+def test_worker_refuses_payload_changed_after_request(tmp_path: Path) -> None:
+    job = make_job(tmp_path, "print('original')\n")
+    original_digest = payload_digest(job / "payload")
+    (job / "payload" / "tool.py").write_text("print('replaced')\n", encoding="utf-8")
+    request = json.loads((job / "request.json").read_text(encoding="utf-8"))
+    request["payload_digest"] = original_digest
+    (job / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    result = execute_job(job, tmp_path / "result", ISOLATED, launcher=current_user_launcher)
+
+    assert result["status"] == "refused"
+    assert result["refusal_code"] == "payload_digest_mismatch"
+    assert not (tmp_path / "result" / "result.json").read_text(encoding="utf-8").count("replaced")
+
+
 def test_worker_records_file_change_and_redacts_output(tmp_path: Path) -> None:
     script = "\n".join(
         [
@@ -119,14 +133,14 @@ def test_worker_terminates_timed_out_process_tree(tmp_path: Path) -> None:
 
 def test_worker_refuses_target_path_traversal(tmp_path: Path) -> None:
     job = make_job(tmp_path, "print('x')", target="../outside.py")
-    result = execute_job(job, tmp_path / "result", ISOLATED)
+    result = execute_job(job, tmp_path / "result", ISOLATED, launcher=current_user_launcher)
 
     assert result["status"] == "failed"
     assert "safe relative path" in result["error"]
 
 
 def test_isolation_report_and_dynamic_findings() -> None:
-    report = inspect_isolation(ISOLATED)
+    report = inspect_isolation(ISOLATED, enforce_identity=False)
     findings = _dynamic_findings(
         registry_changes=[{"key": "Run", "name": "tool", "action": "added", "value": "x"}],
         file_changes={"workspace": {"added": [], "modified": [], "deleted": []}},

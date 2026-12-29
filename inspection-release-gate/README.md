@@ -35,6 +35,7 @@ application-inspection-release-gate `
   --allowed-root D:\EmployeeSubmissions `
   --public-key D:\AppInspection\keys\attestor-public.pem `
   --audit-id aud-... `
+  --candidate-manifest D:\AppInspection\candidate\manifest.json `
   --policy D:\AppInspection\policy.json `
   --output D:\AppInspection\decisions\release-decision.json `
   --decision-key D:\AppInspection\keys\gate-decision-private.pem `
@@ -54,6 +55,7 @@ application-inspection-release-gate `
 Release Gate 只产生决策，不能自行访问生产、修改仓库或部署制品。发布控制器执行以下不可省略的检查：
 
 - 决策制品哈希与当前待发布制品一致；
+- Gate 直接接收待发布 `manifest.json`，重新计算字节摘要；摘要不匹配已验签 payload 时拒绝；`artifact_digest` 被签入 decision；
 - 决策签名来自受信任公钥；
 - 决策未过期且 policy digest 是当前生产政策；
 - 生产部署系统不再接受人工修改过的 decision JSON；

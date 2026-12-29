@@ -6,7 +6,7 @@
 
 - Worker 不监听网络端口，只读取本地 job 目录并写入 result 目录。
 - 目标程序使用清理后的环境变量和一次性 HOME/Temp，不继承控制端 Token。
-- 目标运行在当前系统用户下，因此 VM 必须是唯一隔离边界，不能部署在员工主电脑或控制 MCP 主机。
+- 目标必须运行在与 Worker 不同的 UID/SID 下；Worker 会解析并比较实际操作系统的 UID/SID，而不只相信用户名配置。
 - VM 镜像必须关闭生产网络访问，并在每个任务后恢复快照。
 - Worker 不执行任意命令字符串，只根据目标文件扩展名选择固定解释器和固定参数。
 
@@ -67,6 +67,8 @@ job-name/
   "job_id": "job-202612290001-abcd1234",
   "artifact_id": "art-202612290001-1234abcd",
   "audit_id": "aud-202612290001-abcdef12",
+  "nonce": "64位小写十六进制随机值",
+  "payload_digest": "根据 payload 全部文件 path/size/sha256 计算的 64 位摘要",
   "platform": "windows",
   "target": "tool.ps1",
   "timeout_seconds": 60
@@ -83,6 +85,8 @@ job-name/
 
 Worker 将 `payload` 复制到本地一次性工作区，在固定解释器中运行目标，并输出：
 
+Worker 在执行前重新计算实际 `payload/` 目录摘要，与 `request.payload_digest` 不一致时以 `payload_digest_mismatch` 拒绝执行。Attestor 在 VM 停止后从导出目录再次计算相同摘要。
+
 - `result.json`：任务状态、退出码、超时、命令、隔离标记和动态发现；
 - `stdout.log`、`stderr.log`：按输出上限截断并脱敏；
 - 进程事件：新进程 PID、父 PID、用户、可执行文件、命令行；
@@ -91,6 +95,8 @@ Worker 将 `payload` 复制到本地一次性工作区，在固定解释器中�
 - 文件变化：工作区、一次性 HOME 和 Temp 的新增、修改、删除及哈希；
 - Windows 启动项变化：当前用户 Run/RunOnce 注册表键；
 - 动态发现：持久化、非回环网络连接、高能力子进程和一次性目录写入。
+
+Windows 启动项监控读取目标 SID 对应的 `HKEY_USERS\<SID>`，而不是 Worker 的 HKCU。若目标 hive 未加载或不可读，结果标记 `coverage_complete=false`，自动发布 Gate 默认拒绝。
 
 ## 单任务模式
 

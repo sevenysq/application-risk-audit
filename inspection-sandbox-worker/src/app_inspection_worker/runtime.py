@@ -82,6 +82,15 @@ def snapshot_tree(root: Path) -> dict[str, dict[str, int | str]]:
     return snapshot
 
 
+def payload_digest(payload: Path) -> str:
+    snapshot = snapshot_tree(payload)
+    files = [
+        {"path": path, "size": snapshot[path]["size"], "sha256": snapshot[path]["sha256"]}
+        for path in sorted(snapshot)
+    ]
+    return sha256_json({"files": files})
+
+
 def diff_snapshot(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
     before_keys = set(before)
     after_keys = set(after)
@@ -222,8 +231,8 @@ def _prepare_target_directories(work_root: Path, settings: WorkerSettings) -> No
     import pwd
 
     entry = pwd.getpwnam(settings.target_user)
-    if os.geteuid() not in {0, entry.pw_uid}:
-        raise IsolationError("Worker requires root to run the target as a different Linux user.")
+    if os.geteuid() != 0 or entry.pw_uid == os.geteuid():
+        raise IsolationError("Worker must run as root and use a different target UID on Linux.")
     if os.geteuid() == 0:
         os.chown(work_root, entry.pw_uid, entry.pw_gid)
         for current, directories, files in os.walk(work_root):
@@ -232,6 +241,70 @@ def _prepare_target_directories(work_root: Path, settings: WorkerSettings) -> No
                 os.chown(Path(current) / name, entry.pw_uid, entry.pw_gid)
             for name in files:
                 os.chown(Path(current) / name, entry.pw_uid, entry.pw_gid)
+
+
+def _resolve_identity_pair(settings: WorkerSettings) -> tuple[str, str]:
+    if os.name == "nt":
+        principal = (
+            settings.target_user
+            if settings.target_domain in {"", "."}
+            else f"{settings.target_domain}\\{settings.target_user}"
+        )
+        if not re.fullmatch(r"[A-Za-z0-9_.@\\-]{1,200}", principal):
+            raise IsolationError("Target Windows account name contains unsupported characters.")
+        whoami = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe")
+        current = subprocess.run(
+            [whoami, "/user", "/fo", "csv", "/nh"],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        current_parts = [part.strip().strip('"') for part in current.stdout.strip().split(",")]
+        if current.returncode != 0 or not current_parts or not current_parts[-1].startswith("S-"):
+            raise IsolationError("Unable to resolve the Worker Windows SID.")
+        powershell = str(
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        translated = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$args[0]; $a=[System.Security.Principal.NTAccount]::new($args[0]); $a.Translate([System.Security.Principal.SecurityIdentifier]).Value",
+                principal,
+            ],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        target_sid = (translated.stdout or "").strip().splitlines()[-1:] or [""]
+        target_sid_value = target_sid[0].strip()
+        if translated.returncode != 0 or not target_sid_value.startswith("S-"):
+            raise IsolationError("Unable to resolve the target Windows SID.")
+        if target_sid_value.upper() == current_parts[-1].upper():
+            raise IsolationError("Target Windows SID must differ from the Worker SID.")
+        return f"sid:{current_parts[-1]}", f"sid:{target_sid_value}"
+    import pwd
+
+    try:
+        entry = pwd.getpwnam(settings.target_user)
+    except KeyError as exc:
+        raise IsolationError("Configured Linux target user does not exist.") from exc
+    current_uid = os.geteuid()
+    if current_uid != 0:
+        raise IsolationError("Linux Worker must run as root to use a separate target UID.")
+    if entry.pw_uid == current_uid:
+        raise IsolationError("Target Linux UID must differ from the Worker UID.")
+    return f"uid:{current_uid}", f"uid:{entry.pw_uid}"
 
 
 def _start_target_process(
@@ -317,9 +390,11 @@ exit $process.ExitCode
         )
 
 
-def _registry_snapshot() -> dict[str, dict[str, str]]:
+def _registry_snapshot(target_identity: str | None) -> tuple[dict[str, dict[str, str]], bool, str | None]:
     if os.name != "nt":
-        return {}
+        return {}, True, None
+    if not target_identity or not target_identity.startswith("sid:"):
+        return {}, False, "Target SID is unavailable for Windows registry monitoring."
     import winreg
 
     keys = [
@@ -327,10 +402,11 @@ def _registry_snapshot() -> dict[str, dict[str, str]]:
         r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
     ]
     result: dict[str, dict[str, str]] = {}
+    available = True
     for key_path in keys:
         values: dict[str, str] = {}
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
+            with winreg.OpenKey(winreg.HKEY_USERS, target_identity[4:] + "\\" + key_path, 0, winreg.KEY_READ) as key:
                 index = 0
                 while True:
                     try:
@@ -340,9 +416,10 @@ def _registry_snapshot() -> dict[str, dict[str, str]]:
                     values[name] = redact_text(str(value))[:1000]
                     index += 1
         except OSError:
-            pass
+            available = False
         result[key_path] = values
-    return result
+    error = None if available else "Target SID registry hive is not loaded or not readable."
+    return result, available, error
 
 
 def _registry_diff(before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
@@ -555,9 +632,13 @@ def _dynamic_findings(
     return findings
 
 
-def inspect_isolation(settings: WorkerSettings) -> dict[str, Any]:
+def inspect_isolation(settings: WorkerSettings, *, enforce_identity: bool = True) -> dict[str, Any]:
+    worker_identity = None
+    target_identity = settings.target_user or None
     try:
         settings.assert_isolated()
+        if enforce_identity:
+            worker_identity, target_identity = _resolve_identity_pair(settings)
         valid = True
         error = None
     except IsolationError as exc:
@@ -568,7 +649,8 @@ def inspect_isolation(settings: WorkerSettings) -> dict[str, Any]:
         "mode": settings.mode,
         "network": settings.network,
         "ephemeral": settings.ephemeral,
-        "target_identity": settings.target_user or None,
+        "worker_identity": worker_identity,
+        "target_identity": target_identity,
         "error": error,
         "platform": "windows" if os.name == "nt" else "linux",
         "python": platform_module.python_version(),
@@ -596,10 +678,14 @@ def execute_job(
             raise ValueError("Sandbox request exceeds maximum size.")
         request = json.loads(request_path.read_text(encoding="utf-8"))
         settings.assert_isolated()
+        worker_identity = None
+        target_identity = None
+        if launcher is None:
+            worker_identity, target_identity = _resolve_identity_pair(settings)
         job_id = str(request["job_id"])
         nonce = str(request["nonce"])
-        payload_digest = str(request["payload_digest"])
-        if not HEX64.fullmatch(nonce) or not HEX64.fullmatch(payload_digest):
+        expected_payload_digest = str(request["payload_digest"])
+        if not HEX64.fullmatch(nonce) or not HEX64.fullmatch(expected_payload_digest):
             raise ValueError("Sandbox request binding digest is invalid.")
         request_digest = sha256_json(request)
         timeout = int(request.get("timeout_seconds", 60))
@@ -610,6 +696,17 @@ def execute_job(
         payload = job_dir / "payload"
         if not payload.is_dir() or payload.is_symlink():
             raise ValueError("Job payload directory is missing.")
+        actual_payload_digest = payload_digest(payload)
+        if actual_payload_digest != expected_payload_digest:
+            refused = _refused_result(
+                request,
+                started_at,
+                "payload_digest_mismatch",
+                "The payload directory does not match the control request digest.",
+                settings,
+            )
+            _write_result(result_dir, refused)
+            return refused
         work_root = Path(tempfile.mkdtemp(prefix="inspection-sandbox-work-"))
         control_root = Path(tempfile.mkdtemp(prefix="inspection-sandbox-control-"))
         workspace = work_root / "workspace"
@@ -630,7 +727,7 @@ def execute_job(
             "home": snapshot_tree(home),
             "temp": snapshot_tree(temp),
         }
-        registry_before = _registry_snapshot()
+        registry_before, registry_before_available, registry_before_error = _registry_snapshot(target_identity)
         baseline = {process.pid for process in psutil.process_iter()}
         stdout_path = target_io / "stdout.log"
         stderr_path = target_io / "stderr.log"
@@ -671,7 +768,7 @@ def execute_job(
             "temp": snapshot_tree(temp),
         }
         file_changes = {label: diff_snapshot(before[label], after[label]) for label in before}
-        registry_after = _registry_snapshot()
+        registry_after, registry_after_available, registry_after_error = _registry_snapshot(target_identity)
         registry_changes = _registry_diff(registry_before, registry_after)
         processes = list(monitor.processes.values())
         connections = list(monitor.connections.values())
@@ -688,7 +785,7 @@ def execute_job(
             "audit_id": request.get("audit_id"),
             "nonce": nonce,
             "request_digest": request_digest,
-            "payload_digest": payload_digest,
+            "payload_digest": expected_payload_digest,
             "status": "completed",
             "started_at": started_at,
             "finished_at": utc_now(),
@@ -699,13 +796,20 @@ def execute_job(
             "exit_code": exit_code,
             "timed_out": timed_out,
             "orphan_pids_terminated": orphan_pids,
-            "isolation": inspect_isolation(settings),
+            "isolation": inspect_isolation(settings, enforce_identity=launcher is None),
             "limits": {"timeout_seconds": timeout, "max_output_bytes": settings.max_output_bytes},
             "processes": processes[: settings.max_events],
             "connections": connections[: settings.max_events],
             "open_files": open_files[: settings.max_events],
             "file_changes": file_changes,
             "registry_changes": registry_changes,
+            "monitoring": {
+                "registry_target_sid": target_identity,
+                "registry_available_before": registry_before_available,
+                "registry_available_after": registry_after_available,
+                "registry_error": registry_after_error or registry_before_error,
+                "coverage_complete": registry_before_available and registry_after_available,
+            },
             "dynamic_findings": dynamic_findings,
             "limitations": [
                 "Process, connection, and open-file observation uses bounded polling and may miss short-lived activity.",
@@ -733,7 +837,7 @@ def execute_job(
             "started_at": started_at,
             "finished_at": utc_now(),
             "error": redact_text(f"{type(exc).__name__}: {exc}")[:1000],
-            "isolation": inspect_isolation(settings),
+            "isolation": inspect_isolation(settings, enforce_identity=False),
             "dynamic_findings": [],
         }
         _write_result(result_dir, result)
@@ -765,7 +869,7 @@ def _refused_result(
         "finished_at": utc_now(),
         "refusal_code": code,
         "error": redact_text(message)[:1000],
-        "isolation": inspect_isolation(settings),
+        "isolation": inspect_isolation(settings, enforce_identity=False),
         "dynamic_findings": [],
     }
 

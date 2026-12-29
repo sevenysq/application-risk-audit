@@ -28,6 +28,7 @@ application-inspection-sandbox-attestor attest `
 
 签名前严格检查：
 
+- 从导出目录独立重新计算 `payload/` 的 path/size/SHA-256 摘要，并与 request/result 比对；
 - request 字段与类型；
 - 64 位 nonce、payload digest 和 request digest；
 - job、artifact、audit、target、platform 绑定；

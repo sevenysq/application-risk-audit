@@ -8,6 +8,7 @@ from typing import Any
 
 from app_inspection_mcp.config import Settings
 from app_inspection_mcp.service import InspectionService
+from . import __version__
 
 
 DEFAULT_POLICY = {
@@ -17,6 +18,7 @@ DEFAULT_POLICY = {
     "require_verified_sandbox": True,
     "minimum_verified_sandbox_runs": 1,
     "require_zero_exit_code": True,
+    "require_complete_monitoring": True,
     "deny_severities": ["critical", "high", "medium"],
 }
 
@@ -27,6 +29,7 @@ def evaluate(
     allowed_roots: tuple[Path, ...],
     public_key_path: Path,
     audit_id: str,
+    candidate_manifest: dict[str, Any],
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     selected = {**DEFAULT_POLICY, **(policy or {})}
@@ -74,14 +77,31 @@ def evaluate(
                     )
     if audit.get("status") == "failed":
         reasons.append("static audit failed")
+    candidate_digest = _digest(
+        {
+            "files": sorted(
+                [
+                    {"path": item["path"], "size": item["size"], "sha256": item["sha256"]}
+                    for item in candidate_manifest.get("files", [])
+                ],
+                key=lambda item: item["path"],
+            )
+        }
+    )
+    for run in verified_runs:
+        if run.get("payload_digest") != candidate_digest:
+            reasons.append(f"verified sandbox payload does not match release candidate: {run.get('job_id')}")
+        if selected["require_complete_monitoring"] and (run.get("monitoring") or {}).get("coverage_complete") is not True:
+            reasons.append(f"sandbox monitoring coverage is incomplete: {run.get('job_id')}")
     decision = {
         "schema_version": 1,
-        "gate_version": "0.1.0",
+        "gate_version": __version__,
         "evaluated_at": datetime.now(UTC).isoformat(),
         "decision": "allow" if not reasons else "deny",
         "automatic_release_authorized": not reasons,
         "artifact_id": audit.get("artifact_id"),
         "audit_id": audit_id,
+        "artifact_digest": candidate_digest,
         "policy": selected,
         "policy_digest": _digest(selected),
         "verified_sandbox_runs": [run.get("job_id") for run in verified_runs],

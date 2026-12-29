@@ -11,26 +11,29 @@ from app_inspection_attestor.crypto import (
     canonical_bytes,
     generate_keypair,
     load_public_key,
+    payload_digest,
     sha256_json,
     sign_result,
 )
 
 
 def make_job(tmp_path: Path) -> tuple[Path, Path]:
+    job = tmp_path / "job"
+    payload = job / "payload"
+    payload.mkdir(parents=True)
+    (payload / "tool.py").write_text("print('ok')\n", encoding="utf-8")
     request = {
         "schema_version": 1,
         "job_id": "job-test",
         "artifact_id": "art-test",
         "audit_id": "aud-test",
         "nonce": "a" * 64,
-        "payload_digest": "b" * 64,
+        "payload_digest": payload_digest(payload),
         "target": "tool.py",
         "platform": "linux",
         "timeout_seconds": 30,
     }
-    job = tmp_path / "job"
     result = tmp_path / "result"
-    job.mkdir()
     result.mkdir()
     (job / "request.json").write_text(json.dumps(request), encoding="utf-8")
     result_value = {

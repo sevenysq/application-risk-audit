@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,31 @@ def sha256_bytes(value: bytes) -> str:
 
 def sha256_json(value: Any) -> str:
     return sha256_bytes(canonical_bytes(value))
+
+
+def payload_digest(payload_dir: Path) -> str:
+    if not payload_dir.is_dir() or payload_dir.is_symlink():
+        raise AttestationError("Exported payload directory is missing.")
+    files = []
+    for current, directories, names in os.walk(payload_dir, followlinks=False):
+        directories.sort()
+        current_path = Path(current)
+        for name in directories:
+            if (current_path / name).is_symlink():
+                raise AttestationError("Exported payload contains a symlink.")
+        for name in sorted(names):
+            path = current_path / name
+            if path.is_symlink() or not path.is_file():
+                raise AttestationError("Exported payload contains a non-regular file.")
+            relative = path.relative_to(payload_dir).as_posix()
+            files.append(
+                {
+                    "path": relative,
+                    "size": path.stat().st_size,
+                    "sha256": sha256_bytes(path.read_bytes()),
+                }
+            )
+    return sha256_json({"files": files})
 
 
 def generate_keypair(private_key_path: Path, public_key_path: Path) -> None:
@@ -136,6 +162,9 @@ def sign_result(
     result_bytes = result_path.read_bytes()
     result = json.loads(result_bytes.decode("utf-8"))
     request_digest = validate_result_binding(request, result)
+    actual_payload_digest = payload_digest(job_dir / "payload")
+    if actual_payload_digest != request["payload_digest"]:
+        raise AttestationError("Exported payload bytes do not match the request digest.")
     unsigned = {
         "schema_version": 1,
         "algorithm": "Ed25519",

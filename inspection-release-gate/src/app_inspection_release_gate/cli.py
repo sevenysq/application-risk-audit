@@ -19,6 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allowed-root", type=Path, action="append", required=True)
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--audit-id", required=True)
+    parser.add_argument("--candidate-manifest", type=Path, required=True)
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--decision-key", type=Path)
@@ -29,11 +30,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     policy = json.loads(args.policy.read_text(encoding="utf-8")) if args.policy else None
+    candidate_manifest = json.loads(args.candidate_manifest.read_text(encoding="utf-8"))
     decision = evaluate(
         data_dir=args.data_dir,
         allowed_roots=tuple(path.resolve() for path in args.allowed_root),
         public_key_path=args.public_key,
         audit_id=args.audit_id,
+        candidate_manifest=candidate_manifest,
         policy=policy,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)

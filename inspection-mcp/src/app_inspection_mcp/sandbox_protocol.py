@@ -36,6 +36,7 @@ class IsolationReport(StrictModel):
     mode: str
     network: str
     ephemeral: bool
+    worker_identity: str | None = None
     target_identity: str | None = None
     error: str | None
     platform: Literal["windows", "linux"]
@@ -114,6 +115,7 @@ class SandboxResult(StrictModel):
     open_files: list[OpenFileEvent] = Field(default_factory=list, max_length=10_000)
     file_changes: dict[str, FileChange] = Field(default_factory=dict)
     registry_changes: list[RegistryChange] = Field(default_factory=list, max_length=10_000)
+    monitoring: dict[str, Any] = Field(default_factory=dict)
     dynamic_findings: list[DynamicFinding] = Field(default_factory=list, max_length=1_000)
     limitations: list[str] = Field(default_factory=list, max_length=100)
     evidence_files: list[str] = Field(default_factory=list, max_length=100)

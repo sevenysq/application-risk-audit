@@ -77,6 +77,7 @@ def signed_completed_result(tmp_path: Path, private_key, artifact, audit, job, s
         "limits": {"timeout_seconds": 10},
         "processes": [], "connections": [], "open_files": [],
         "file_changes": {}, "registry_changes": [], "dynamic_findings": [],
+        "monitoring": {"coverage_complete": True, "registry_target_sid": None},
         "limitations": [], "evidence_files": ["stdout.log", "stderr.log"],
     }
     result_path = outbox / "result.json"
@@ -100,12 +101,13 @@ def signed_completed_result(tmp_path: Path, private_key, artifact, audit, job, s
 
 
 def test_gate_denies_missing_sandbox(tmp_path: Path) -> None:
-    data, public_key, *_ , audit, job, spool = setup_audit(tmp_path)
+    data, public_key, private_key, service, audit, job, spool = setup_audit(tmp_path)
     decision = evaluate(
         data_dir=data,
         allowed_roots=(tmp_path,),
         public_key_path=public_key,
         audit_id=audit["audit_id"],
+        candidate_manifest=service.store.get_manifest(job["artifact_id"]),
     )
 
     assert decision["decision"] == "deny"
@@ -121,6 +123,7 @@ def test_gate_allows_only_verified_zero_exit_evidence(tmp_path: Path) -> None:
         allowed_roots=(tmp_path,),
         public_key_path=public_key,
         audit_id=audit["audit_id"],
+        candidate_manifest=service.store.get_manifest(job["artifact_id"]),
     )
 
     assert decision["decision"] == "allow"

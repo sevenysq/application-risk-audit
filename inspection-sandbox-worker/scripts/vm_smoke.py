@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from app_inspection_worker.config import WorkerSettings
-from app_inspection_worker.runtime import execute_job
+from app_inspection_worker.runtime import execute_job, payload_digest
 
 
 def main() -> int:
@@ -27,7 +27,7 @@ def main() -> int:
             "artifact_id": "art-vm-smoke",
             "audit_id": "aud-vm-smoke",
             "nonce": "a" * 64,
-            "payload_digest": "b" * 64,
+            "payload_digest": payload_digest(payload),
             "target": "tool.py",
             "platform": "windows" if os.name == "nt" else "linux",
             "timeout_seconds": 30,
