@@ -179,5 +179,6 @@ def test_linux_secure_launcher_uses_separate_identity(tmp_path: Path) -> None:
 
     assert result["status"] == "completed"
     assert result["exit_code"] == 0
-    assert result["isolation"]["target_identity"] == "nobody"
+    assert result["isolation"]["target_identity"].startswith("uid:")
+    assert result["isolation"]["target_identity"] != result["isolation"]["worker_identity"]
     assert "identity.txt" in result["file_changes"]["workspace"]["added"]

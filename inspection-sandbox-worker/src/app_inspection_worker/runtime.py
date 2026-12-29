@@ -716,7 +716,8 @@ def execute_job(
         for directory in (home, temp, target_io):
             directory.mkdir(parents=True)
         _copy_tree_no_symlinks(payload, workspace)
-        _prepare_target_directories(work_root, settings)
+        if launcher is None:
+            _prepare_target_directories(work_root, settings)
         target = (workspace / Path(*relative_target.split("/"))).resolve()
         if not target.is_file() or workspace not in target.parents:
             raise ValueError("Target file is not present in the job payload.")
