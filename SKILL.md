@@ -22,6 +22,7 @@ Use this skill to turn a broad request such as "check this program for risks" in
 1. **Classify the artifact.** Identify source, packaged binary, web/API service, infrastructure configuration, model files, and release pipeline. Inventory languages, entry points, privileges, data sensitivity, external exposure, and existing tests. For source-only work, inspect manifests and build hooks before execution.
 2. **Set the boundary.** State what will be reviewed, what will run, and whether any dynamic test can mutate data. For web/API work, obtain or locate explicit test authorization when it is not already clear.
 3. **Route only the relevant reviews.**
+   - The host exposes `application-inspection-mcp` tools for an AI-generated program or internal tool: read [references/inspection-mcp.md](references/inspection-mcp.md) and use its fixed registration, inventory, static audit, findings, report, and sandbox-plan tools.
    - Source, dependency, secret, IaC, license, or model risk: read [references/source-security.md](references/source-security.md).
    - Web application or HTTP/GraphQL API: read [references/web-api-testing.md](references/web-api-testing.md).
    - Dead code, duplicate code, complexity, or safe cleanup: read [references/redundancy-refactoring.md](references/redundancy-refactoring.md).

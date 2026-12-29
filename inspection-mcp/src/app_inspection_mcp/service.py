@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .analyzer import BuiltInAnalyzer
+from .config import Settings
+from .external import ExternalEngines
+from .models import SEVERITY_ORDER, EngineResult, Finding, Severity
+from .store import ArtifactStore, StoreError, read_json, utc_now, write_json
+
+
+class InspectionService:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.store = ArtifactStore(settings)
+        self.analyzer = BuiltInAnalyzer(settings)
+        self.external = ExternalEngines(settings)
+
+    def get_capabilities(self) -> dict[str, Any]:
+        return {
+            "server": {
+                "name": "application-inspection-mcp",
+                "version": __version__,
+                "mode": "controlled-static-audit",
+                "dynamic_execution": False,
+            },
+            "data_dir": str(self.store.root),
+            "allowed_source_roots": [str(path) for path in self.settings.allowed_roots],
+            "limits": {
+                "max_files": self.settings.max_files,
+                "max_total_bytes": self.settings.max_total_bytes,
+                "max_file_bytes": self.settings.max_file_bytes,
+                "scanner_timeout_seconds": self.settings.scanner_timeout_seconds,
+            },
+            "builtin_analyzer": {"available": True, "enabled": True},
+            "external_engines": self.external.capabilities(),
+            "tools_do_not_provide": [
+                "arbitrary shell",
+                "host process execution",
+                "production network testing",
+                "code modification",
+            ],
+        }
+
+    def register_artifact(
+        self,
+        source_path: str,
+        *,
+        name: str,
+        owner: str,
+        purpose: str,
+        ai_source: str,
+        platform: str,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        if not name.strip() or not owner.strip() or not purpose.strip():
+            raise StoreError("name, owner, and purpose are required.")
+        return self.store.register(
+            Path(source_path),
+            name=name,
+            owner=owner,
+            purpose=purpose,
+            ai_source=ai_source,
+            platform=platform,
+            notes=notes,
+        )
+
+    def list_artifacts(self) -> list[dict[str, Any]]:
+        return self.store.list_artifacts()
+
+    def inspect_artifact(self, artifact_id: str) -> dict[str, Any]:
+        artifact = self.store.get_artifact(artifact_id)
+        manifest = self.store.get_manifest(artifact_id)
+        extension_counts: Counter[str] = Counter()
+        categories: dict[str, list[str]] = {
+            "source": [],
+            "scripts": [],
+            "executables_and_installers": [],
+            "agent_or_mcp_configs": [],
+            "model_artifacts": [],
+            "dependency_manifests": [],
+            "archives": [],
+        }
+        dependency_names = {
+            "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+            "requirements.txt", "pyproject.toml", "pipfile", "poetry.lock",
+            "pom.xml", "build.gradle", "go.mod", "cargo.toml", "composer.json",
+        }
+        script_exts = {".ps1", ".psm1", ".vbs", ".hta", ".bat", ".cmd", ".sh", ".py", ".js", ".ts"}
+        executable_exts = {".exe", ".dll", ".msi", ".com", ".scr", ".lnk", ".sys"}
+        model_exts = {".pkl", ".pickle", ".joblib", ".pt", ".pth", ".ckpt", ".h5", ".onnx", ".safetensors"}
+        for entry in manifest["files"]:
+            path = entry["path"]
+            file_path = Path(path)
+            suffix = file_path.suffix.lower()
+            extension_counts[suffix or "[none]"] += 1
+            lower_name = file_path.name.lower()
+            if suffix in script_exts:
+                categories["scripts"].append(path)
+            if suffix in executable_exts:
+                categories["executables_and_installers"].append(path)
+            if lower_name in {"skill.md", "agents.md", "claude.md", ".cursorrules", "mcp.json", ".mcp.json"}:
+                categories["agent_or_mcp_configs"].append(path)
+            if suffix in model_exts:
+                categories["model_artifacts"].append(path)
+            if lower_name in dependency_names:
+                categories["dependency_manifests"].append(path)
+            if suffix in {".zip", ".7z", ".rar", ".tar", ".gz"}:
+                categories["archives"].append(path)
+            if suffix in {".py", ".js", ".ts", ".java", ".cs", ".go", ".rs", ".c", ".cc", ".cpp", ".php", ".rb"}:
+                categories["source"].append(path)
+        return {
+            "artifact": artifact,
+            "file_count": manifest["file_count"],
+            "total_bytes": manifest["total_bytes"],
+            "extension_counts": dict(extension_counts.most_common()),
+            "categories": categories,
+            "limits": {"max_text_file_bytes": self.settings.max_text_file_bytes},
+            "note": "Inspection is inventory-only. It does not prove that a file is safe.",
+        }
+
+    def run_static_audit(self, artifact_id: str) -> dict[str, Any]:
+        artifact = self.store.get_artifact(artifact_id)
+        manifest = self.store.get_manifest(artifact_id)
+        source_dir = self.store.source_directory(artifact_id)
+        audit_id = "aud-" + datetime.now(UTC).strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
+        audit_dir = self.store.audits_root / audit_id
+        audit_dir.mkdir(parents=True)
+
+        engine_results: list[EngineResult] = []
+        try:
+            builtin_findings = self.analyzer.analyze(artifact_id, source_dir, manifest)
+            engine_results.append(EngineResult(name="builtin", status="completed", version=__version__, findings=builtin_findings))
+            engine_results.extend(self.external.run(artifact_id, source_dir, audit_dir / "engine-work"))
+            findings = [finding for result in engine_results for finding in result.findings]
+            findings = self._sort_and_deduplicate(findings)
+            counts = Counter(finding.severity.value for finding in findings)
+            verdict = self._verdict(findings)
+            summary = {
+                "audit_id": audit_id,
+                "artifact_id": artifact_id,
+                "artifact_name": artifact["name"],
+                "created_at": utc_now(),
+                "server_version": __version__,
+                "verdict": verdict,
+                "finding_count": len(findings),
+                "severity_counts": {severity.value: counts.get(severity.value, 0) for severity in reversed(Severity)},
+                "engines": [result.to_dict() for result in engine_results],
+                "dynamic_execution_performed": False,
+                "scope_note": "Static evidence only. A clean static result does not prove the artifact is safe.",
+            }
+            write_json(audit_dir / "findings.json", [finding.to_dict() for finding in findings])
+            write_json(audit_dir / "summary.json", summary)
+            return summary
+        except Exception:
+            write_json(
+                audit_dir / "summary.json",
+                {
+                    "audit_id": audit_id,
+                    "artifact_id": artifact_id,
+                    "created_at": utc_now(),
+                    "status": "failed",
+                    "error": "Static audit failed before completion.",
+                },
+            )
+            raise
+
+    def get_audit(self, audit_id: str) -> dict[str, Any]:
+        self._validate_audit_id(audit_id)
+        path = self.store.audits_root / audit_id / "summary.json"
+        if not path.exists():
+            raise StoreError("Audit was not found.")
+        return read_json(path)
+
+    def get_findings(
+        self,
+        audit_id: str,
+        minimum_severity: str = "informational",
+    ) -> dict[str, Any]:
+        self._validate_audit_id(audit_id)
+        try:
+            threshold = Severity(minimum_severity.lower())
+        except ValueError as exc:
+            raise StoreError("Invalid minimum_severity.") from exc
+        path = self.store.audits_root / audit_id / "findings.json"
+        if not path.exists():
+            raise StoreError("Findings were not found for this audit.")
+        findings = [
+            item for item in read_json(path)
+            if SEVERITY_ORDER[Severity(item["severity"])] >= SEVERITY_ORDER[threshold]
+        ]
+        return {"audit_id": audit_id, "minimum_severity": threshold.value, "findings": findings}
+
+    def generate_report(self, audit_id: str) -> dict[str, Any]:
+        summary = self.get_audit(audit_id)
+        findings = self.get_findings(audit_id)["findings"]
+        audit_dir = self.store.audits_root / audit_id
+        report_path = audit_dir / "report.md"
+        lines = [
+            f"# 应用审查报告：{summary.get('artifact_name', summary['artifact_id'])}",
+            "",
+            f"- 审查 ID：`{audit_id}`",
+            f"- 制品 ID：`{summary['artifact_id']}`",
+            f"- 结论：`{summary.get('verdict', 'unknown')}`",
+            f"- 发现数量：{len(findings)}",
+            "- 检验范围：只读静态分析；未执行目标程序",
+            "",
+            "> 静态检查未发现问题不代表程序安全。管理员权限、网络行为、动态载荷和真实部署条件仍需隔离验证。",
+            "",
+            "## 优先发现",
+            "",
+        ]
+        if not findings:
+            lines.append("在本次已执行的静态范围内未发现规则命中。")
+        for index, finding in enumerate(findings, 1):
+            location = finding["path"] or "(artifact)"
+            if finding.get("line"):
+                location += f":{finding['line']}"
+            lines.extend(
+                [
+                    f"### {index}. [{finding['severity'].upper()}] {finding['title']}",
+                    "",
+                    f"- 类别：`{finding['category']}`",
+                    f"- 规则：`{finding['source_tool']}/{finding['rule_id']}`",
+                    f"- 位置：`{location}`",
+                    f"- 置信度：`{finding['confidence']}`",
+                    f"- 说明：{finding['description']}",
+                    f"- 建议：{finding['remediation']}",
+                    "",
+                ]
+            )
+        lines.extend(
+            [
+                "## 引擎执行情况",
+                "",
+            ]
+        )
+        for engine in summary.get("engines", []):
+            error = f"；错误：{engine['error']}" if engine.get("error") else ""
+            lines.append(f"- `{engine['name']}`：{engine['status']}，版本 `{engine.get('version') or 'unknown'}`{error}")
+        lines.extend(
+            [
+                "",
+                "## 尚未验证",
+                "",
+                "- 未在沙箱中运行目标程序；",
+                "- 未验证进程、文件、注册表和网络等动态行为；",
+                "- 未验证实际部署权限、数据访问范围和补偿控制。",
+                "",
+            ]
+        )
+        report_path.write_text("\n".join(lines), encoding="utf-8")
+        return {"audit_id": audit_id, "report_path": str(report_path), "verdict": summary.get("verdict")}
+
+    def generate_sandbox_plan(self, artifact_id: str, platform: str = "windows") -> dict[str, Any]:
+        inspection = self.inspect_artifact(artifact_id)
+        categories = inspection["categories"]
+        required = {
+            "windows": bool(categories["scripts"] or categories["executables_and_installers"]),
+            "web": False,
+            "binary": bool(categories["executables_and_installers"]),
+            "agent": bool(categories["agent_or_mcp_configs"]),
+        }
+        return {
+            "artifact_id": artifact_id,
+            "requested_platform": platform.lower(),
+            "execution_performed": False,
+            "required_isolated_workers": [name for name, needed in required.items() if needed],
+            "controls": [
+                "Use a disposable VM or container snapshot with no employee credentials.",
+                "Block production networks and record DNS, HTTP, HTTPS, and raw sockets.",
+                "Use a clean non-administrator account unless the review explicitly requires elevation.",
+                "Capture process tree, command lines, files, registry, services, drivers, and persistence.",
+                "Set CPU, memory, wall-clock, file-count, and output quotas.",
+                "Destroy or roll back the worker after evidence collection.",
+            ],
+            "approval_required_for": [
+                "administrator execution",
+                "internet or intranet access",
+                "driver or service loading",
+                "external hardware access",
+                "production-like data",
+            ],
+            "note": "This MCP version does not execute the artifact from this tool on the host.",
+        }
+
+    def _sort_and_deduplicate(self, findings: list[Finding]) -> list[Finding]:
+        findings.sort(
+            key=lambda finding: (
+                -SEVERITY_ORDER[finding.severity],
+                finding.path,
+                finding.line or 0,
+                finding.rule_id,
+            )
+        )
+        seen: set[tuple[str, str, str, int | None]] = set()
+        result: list[Finding] = []
+        for finding in findings:
+            key = (finding.source_tool, finding.rule_id, finding.path, finding.line)
+            if key not in seen:
+                seen.add(key)
+                result.append(finding)
+        return result
+
+    def _verdict(self, findings: list[Finding]) -> str:
+        severities = {finding.severity for finding in findings}
+        if Severity.CRITICAL in severities:
+            return "blocked"
+        if Severity.HIGH in severities:
+            return "remediation_required"
+        if Severity.MEDIUM in severities:
+            return "manual_review_required"
+        return "insufficient_evidence_no_dynamic_test"
+
+    def _validate_audit_id(self, audit_id: str) -> None:
+        if not audit_id.startswith("aud-") or not audit_id.replace("-", "").isalnum():
+            raise StoreError("Invalid audit identifier.")

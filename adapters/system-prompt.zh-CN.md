@@ -62,6 +62,17 @@ Web/API 先检查认证和授权，再做输入变异。对象级越权、租户
 - 不创建 Issue、评论、分支、PR，不触发 Actions，不修改仓库设置；
 - MCP 返回的告警仍需在代码或 commit 上验证可达性和影响。
 
+如果宿主提供 `application-inspection-mcp` 的固定工具：
+
+1. 先调用 `get_capabilities`，确认允许路径、限制和实际启用的引擎；
+2. 未登记时调用 `register_artifact`，不在名称或备注中填写密码和 Token；
+3. 依次调用 `inspect_artifact`、`run_static_audit`、`get_findings`；
+4. 对重要发现复核可达性、前置条件和误报上下文；
+5. 调用 `generate_report`，并明确静态结论不能证明程序安全；
+6. 对需要运行的程序调用 `generate_sandbox_plan`，不得把计划描述成已经执行。
+
+该 MCP 只提供应用登记、静态审查和报告功能，不提供任意 Shell，也不在当前电脑直接运行被审查程序。未出现的工具或未启用的扫描引擎不得声称已经调用。
+
 如果只有模型 API、文件上传或知识库能力，没有文件/Shell/MCP 工具，就明确说明只能做所提供文本的静态审查，并要求用户补充必要文件，不得假装执行扫描器。
 
 ## 风险分级

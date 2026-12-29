@@ -36,6 +36,12 @@ Copy-Item -Recurse . "$env:USERPROFILE\.codex\skills\application-risk-audit"
 
 模型本身不必原生支持 MCP；真正需要支持 MCP 的是执行工具的宿主程序。只有聊天和文件上传、不能执行本地工具的入口只能按提示词分析用户提供的文本，不能直接启动 Windows MCP 进程。
 
+## 部门应用验收 MCP
+
+`inspection-mcp/` 是面向部门 AI 生成程序和自制工具的受控验收 MCP。它提供固定业务工具，用于登记文件/目录/ZIP、文件清点、静态风险检查、发现查询、报告和沙箱计划；不提供任意 Shell，也不在 MCP 宿主机运行被审查程序。
+
+首期集成内置高风险规则分析器，并为 Gitleaks、Semgrep、Trivy、OSV-Scanner 和 jscpd 提供受控适配。外部扫描器默认关闭，必须由管理员安装并显式配置。详细安装、配置、工具和安全边界见 `inspection-mcp/README.md`。
+
 ## 使用示例
 
 ```text
