@@ -1,0 +1,5 @@
+interface:
+  display_name: "Application Risk Audit"
+  short_description: "Audit code, APIs, tests, redundancy, and release supply chains"
+  default_prompt: "Use $application-risk-audit to audit this repository and produce a prioritized, evidence-based risk report."
+
