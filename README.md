@@ -44,3 +44,11 @@ dependencies, secret exposure, dead code, tests, and release supply-chain risk.
 - 主动扫描、写入型 API 测试和状态化模糊测试只对明确授权的测试目标执行。
 - 扫描器结果必须经过可达性、权限、部署条件和攻击路径验证。
 - 报告不包含原始密钥、Cookie、Token、个人数据或生产数据。
+
+## 许可证与合法复用
+
+本仓库中由项目作者创作和发布的 Skill 指令、说明文档、规则、配置模板以及后续新增的自研 MCP 适配代码采用 MIT License。任何人都可以在遵守 `LICENSE` 中版权和许可声明保留条件的前提下使用、复制、修改、合并、发布、分发、再许可或销售。
+
+`references/github-mcp.md` 只链接并说明官方 `github/github-mcp-server`，没有复制或重新许可其源码。官方本地服务器本身采用 MIT License；使用或再分发它时，应遵守并保留其上游版权声明，详见 `THIRD_PARTY_NOTICES.md`。MIT 不自动覆盖 GitHub 官方托管服务、账号数据、商标、API 条款或组织政策。
+
+本许可证用于明确授予复用权利，不表示代码通过安全认证，也不提供法律意见。
