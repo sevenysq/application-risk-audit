@@ -1,0 +1,2 @@
+# Runtime lock tested with CPython 3.12 on 2026-12-29.
+psutil==7.2.2

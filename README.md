@@ -38,9 +38,11 @@ Copy-Item -Recurse . "$env:USERPROFILE\.codex\skills\application-risk-audit"
 
 ## 部门应用验收 MCP
 
-`inspection-mcp/` 是面向部门 AI 生成程序和自制工具的受控验收 MCP。它提供固定业务工具，用于登记文件/目录/ZIP、文件清点、静态风险检查、发现查询、报告和沙箱计划；不提供任意 Shell，也不在 MCP 宿主机运行被审查程序。
+`inspection-mcp/` 是面向部门 AI 生成程序和自制工具的受控验收 MCP。它提供固定业务工具，用于登记文件/目录/ZIP、文件清点、静态风险检查、动态任务排队、发现查询和报告；不提供任意 Shell，也不在 MCP 宿主机运行被审查程序。
 
 首期集成内置高风险规则分析器，并为 Gitleaks、Semgrep、Trivy、OSV-Scanner 和 jscpd 提供受控适配。外部扫描器默认关闭，必须由管理员安装并显式配置。详细安装、配置、工具和安全边界见 `inspection-mcp/README.md`。
+
+`inspection-sandbox-worker/` 是独立的丢弃式 VM 运行 Worker。它从 spool 读取固定任务，在清理后的环境变量和一次性目录中运行目标，限制时间并终止进程树，采集进程、网络、打开文件、文件变化、Windows 用户启动项和脱敏日志。Worker 的隔离标记缺失时拒绝执行目标。部署和证据格式见 `inspection-sandbox-worker/README.md`。
 
 ## 使用示例
 

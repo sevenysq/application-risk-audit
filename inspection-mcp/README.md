@@ -1,8 +1,8 @@
 # Application Inspection MCP
 
-面向部门内部 AI 生成程序和自制工具的受控验收 MCP。员工登记文件、目录、ZIP 或脚本包后，MCP 负责隔离登记、文件清点、静态风险检查、标准化发现和审查报告。
+面向部门内部 AI 生成程序和自制工具的受控验收 MCP。登记文件、目录、ZIP 或脚本包后，MCP 负责隔离登记、文件清点、静态风险检查、标准化发现、动态任务排队和审查报告。
 
-本项目是 `application-risk-audit` Skill 的执行层，不提供任意 Shell，也不在 MCP 宿主电脑上运行被审查程序。
+本项目是 `application-risk-audit` Skill 的执行层，不提供任意 Shell，也不在 MCP 宿主电脑上运行被审查程序。动态任务由独立的 `inspection-sandbox-worker` 在丢弃式 VM 中执行。
 
 ## 为什么选这些组件
 
@@ -28,6 +28,9 @@
 - `get_findings`：按最低严重度读取标准化、脱敏的发现。
 - `generate_report`：输出 Markdown 审查报告。
 - `generate_sandbox_plan`：生成隔离运行要求，不执行程序。
+- `submit_sandbox_run`：把已登记制品中的一个固定目标排入独立 Worker 队列。
+- `get_sandbox_run`：读取 Worker 状态、进程、网络、文件、启动项和动态发现。
+- `list_sandbox_runs`：列出审查任务关联的沙箱作业。
 
 ## 安装
 
@@ -60,6 +63,7 @@ python -m pip install -e .
 ```powershell
 $env:INSPECTION_MCP_DATA_DIR = 'D:\AppInspection\data'
 $env:INSPECTION_MCP_ALLOWED_ROOTS = 'D:\EmployeeSubmissions'
+$env:INSPECTION_MCP_SANDBOX_SPOOL_DIR = 'D:\AppInspection\sandbox-spool'
 $env:INSPECTION_MCP_ENGINES = 'gitleaks,trivy'
 .\.venv\Scripts\application-inspection-mcp.exe
 ```
@@ -85,6 +89,7 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
       "env": {
         "INSPECTION_MCP_DATA_DIR": "<ABSOLUTE_PATH_TO_DATA>",
         "INSPECTION_MCP_ALLOWED_ROOTS": "<ABSOLUTE_PATH_TO_SUBMISSIONS>",
+        "INSPECTION_MCP_SANDBOX_SPOOL_DIR": "<ABSOLUTE_PATH_TO_SPOOL>",
         "INSPECTION_MCP_ENGINES": "gitleaks,trivy"
       }
     }
@@ -102,7 +107,8 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
 - 外部扫描器以固定参数、`shell=False`、超时和清理后的环境变量运行。
 - 不会把父进程中的 Token 类环境变量传给外部扫描器。
 - Secret 证据只记录规则、文件和行号，不记录匹配值。
-- 当前版本不做动态运行。`generate_sandbox_plan` 只生成隔离任务要求。
+- MCP 进程不执行目标；`submit_sandbox_run` 只把任务写入 spool，执行由独立 VM Worker 完成。
+- Worker 必须由 VM 镜像和防火墙强制无凭据、无生产网络、可丢弃；Worker 的环境标记不替代基础设施隔离。
 - 未发现静态问题不能解释为程序安全；报告结论会保留动态未测试的限制。
 
 ## 结论含义
@@ -111,15 +117,19 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
 - `remediation_required`：发现 High，至少修复后重新审查。
 - `manual_review_required`：只有 Medium，需要人工复核部署条件。
 - `insufficient_evidence_no_dynamic_test`：没有 High/Critical，但当前版本未做动态测试，不能自动放行。
+- `conditional_pass_bounded_scope`：静态和已完成的沙箱任务均未发现 Medium 以上发现，仅在已测试范围和有界试运行条件内通过。
 
-## 后续阶段
+## 独立沙箱 Worker
 
-第二阶段应增加独立沙箱 Worker，而不是在 MCP 宿主运行目标：
+仓库中的 `inspection-sandbox-worker/` 是独立 Worker 包，部署到一次性 Windows 或 Linux VM：
 
 - Windows 一次性 VM：进程树、文件、注册表、启动项、服务和网络；
 - Linux 容器/VM：依赖安装、测试、Fuzz 和运行时行为；
-- 授权的 Web/API 测试：Burp、Playwright、受控 ZAP；
-- 二进制分析：Ghidra、capa、FLOSS、Speakeasy；
-- 统一任务队列、审批工单、证据保留和部门放行策略。
+- 限制运行时间，超时终止目标及新出现的子进程；
+- 清理环境变量，不向目标提供控制端 Token；
+- 输出进程、连接、打开文件、工作区和一次性目录变化、Windows 用户启动项变化；
+- 生成动态发现并合并到原有静态审查结论。
+
+Worker 只能从一次性 VM 使用。它要求镜像预置 `INSPECTION_SANDBOX_MODE=isolated`、`INSPECTION_SANDBOX_NETWORK=disabled`、`INSPECTION_SANDBOX_EPHEMERAL=true`，缺少任一标记时拒绝执行目标。
 
 本项目采用仓库根目录 MIT License。第三方扫描器由各自项目授权，本项目不分发其源码。

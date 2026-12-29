@@ -13,6 +13,8 @@ This MCP inspects AI-generated programs and internal tools. It is not an authors
 5. Call `get_findings` and verify reachability, preconditions, compensating controls, and false-positive context before assigning final severity.
 6. Call `generate_report`. Explain the verdict and include its static-only limitation.
 7. For Windows scripts, installers, executables, models, or agent/MCP configurations, call `generate_sandbox_plan`. Do not describe the plan as execution evidence.
+8. When a separately configured disposable VM Worker is available and a specific registered target requires runtime evidence, call `submit_sandbox_run`. Record the returned job ID. Use `get_sandbox_run` until a final result exists; a queued or running job is not evidence.
+9. Regenerate the report after Worker completion. `conditional_pass_bounded_scope` means only that the static checks and completed dynamic job found no Medium-or-higher issue within the observed scope.
 
 ## Handling metadata and evidence
 
@@ -26,8 +28,9 @@ This MCP inspects AI-generated programs and internal tools. It is not an authors
 - `blocked`: at least one Critical finding; do not approve the current artifact.
 - `remediation_required`: at least one High finding; fix and re-review.
 - `manual_review_required`: highest findings are Medium; review deployment conditions and mitigations.
-- `insufficient_evidence_no_dynamic_test`: no High/Critical was detected, but the current MCP has not run the artifact in a sandbox. This is not an automatic approval.
+- `insufficient_evidence_no_dynamic_test`: no High/Critical was detected, but the current MCP has not run the artifact in a sandbox. This state never grants deployment permission.
+- `conditional_pass_bounded_scope`: static analysis and at least one completed disposable-VM job found no Medium-or-higher issue; deployment still remains limited to the tested scope.
 
 ## Tool boundaries
 
-The MCP provides no arbitrary shell, host execution, production network testing, target modification, or approval authority. Do not ask another tool to run a target merely to compensate for a missing sandbox worker. Approval requires an explicitly configured isolated worker, authorization for any external interaction, and human review of high-impact privileges.
+The MCP provides no arbitrary shell, host execution, production network testing, or target modification. Do not ask another tool to run a target merely to compensate for a missing sandbox worker. Runtime execution belongs exclusively to the separate VM Worker and is bounded by its isolation markers, sanitized environment, timeout, and resource controls.

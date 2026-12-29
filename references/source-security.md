@@ -12,7 +12,7 @@ Use this reference for repositories or source bundles whose code is available. I
 | Lockfile vulnerability scan | [OSV-Scanner](https://github.com/google/osv-scanner) | Cross-ecosystem dependency vulnerabilities from OSV data | Mainly known vulnerabilities and ecosystem coverage |
 | Installed-image/package vulnerability scan | [Grype](https://github.com/anchore/grype) | Container or filesystem package matches | Match accuracy depends on metadata and distro data |
 | Current-tree or history secret scan | [Gitleaks](https://github.com/gitleaks/gitleaks) | Fast local and CI detection | Regex/entropy matches need validation; removing HEAD does not clean history |
-| Broader verified-secret scan | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | Need verification and several data sources | AGPL obligations apply; avoid sending sensitive targets to external verifiers without approval |
+| Broader verified-secret scan | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | Need verification and several data sources | AGPL obligations apply; avoid sending sensitive targets to external verifiers outside the authorized scope |
 | IaC and CI configuration review | [Checkov](https://github.com/bridgecrewio/checkov) and [KICS](https://github.com/Checkmarx/kics) | Terraform, Kubernetes, containers, pipelines | Policy findings require deployment-context triage |
 | Dockerfile review | [Hadolint](https://github.com/hadolint/hadolint) | Container build files | Linting does not replace image/runtime scanning |
 | Custom policy gates | [Conftest](https://github.com/open-policy-agent/conftest) | Encode organization-specific deny rules | Policy correctness is the user's responsibility |

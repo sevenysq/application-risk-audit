@@ -29,7 +29,7 @@ class InspectionService:
                 "name": "application-inspection-mcp",
                 "version": __version__,
                 "mode": "controlled-static-audit",
-                "dynamic_execution": False,
+                "host_execution": False,
             },
             "data_dir": str(self.store.root),
             "allowed_source_roots": [str(path) for path in self.settings.allowed_roots],
@@ -41,6 +41,11 @@ class InspectionService:
             },
             "builtin_analyzer": {"available": True, "enabled": True},
             "external_engines": self.external.capabilities(),
+            "sandbox_worker": {
+                "configured": self.settings.sandbox_spool_dir is not None,
+                "spool_dir": str(self.settings.sandbox_spool_dir) if self.settings.sandbox_spool_dir else None,
+                "execution_location": "external-isolated-worker",
+            },
             "tools_do_not_provide": [
                 "arbitrary shell",
                 "host process execution",
@@ -172,12 +177,110 @@ class InspectionService:
             )
             raise
 
+    def submit_sandbox_run(
+        self,
+        audit_id: str,
+        target: str,
+        worker_platform: str = "windows",
+        timeout_seconds: int = 60,
+    ) -> dict[str, Any]:
+        summary = self._get_audit(audit_id, include_sandbox=False)
+        inbox, _ = self._sandbox_spool()
+        platform_name = worker_platform.strip().lower()
+        if platform_name not in {"windows", "linux"}:
+            raise StoreError("worker_platform must be windows or linux.")
+        if timeout_seconds < 1 or timeout_seconds > 300:
+            raise StoreError("timeout_seconds must be between 1 and 300.")
+        artifact_id = summary["artifact_id"]
+        manifest = self.store.get_manifest(artifact_id)
+        normalized_target = target.replace("\\", "/").lstrip("./")
+        if normalized_target not in {entry["path"] for entry in manifest["files"]}:
+            raise StoreError("Target is not present in the registered artifact manifest.")
+        job_id = "job-" + datetime.now(UTC).strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
+        temporary = inbox / (".tmp-" + job_id)
+        destination = inbox / job_id
+        temporary.mkdir(parents=True)
+        try:
+            shutil.copytree(self.store.source_directory(artifact_id), temporary / "payload")
+            request = {
+                "schema_version": 1,
+                "job_id": job_id,
+                "artifact_id": artifact_id,
+                "audit_id": audit_id,
+                "target": normalized_target,
+                "platform": platform_name,
+                "timeout_seconds": timeout_seconds,
+            }
+            write_json(temporary / "request.json", request)
+            temporary.replace(destination)
+        except Exception:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        index = {
+            "job_id": job_id,
+            "artifact_id": artifact_id,
+            "audit_id": audit_id,
+            "target": normalized_target,
+            "platform": platform_name,
+            "timeout_seconds": timeout_seconds,
+            "created_at": utc_now(),
+        }
+        write_json(self.store.root / "sandbox-index" / (job_id + ".json"), index)
+        return {**index, "status": "queued"}
+
+    def get_sandbox_run(self, job_id: str) -> dict[str, Any]:
+        if not job_id.startswith("job-") or not job_id.replace("-", "").isalnum():
+            raise StoreError("Invalid sandbox job identifier.")
+        inbox, outbox = self._sandbox_spool()
+        result_path = outbox / job_id / "result.json"
+        if result_path.exists():
+            result = read_json(result_path)
+            result["evidence_directory"] = str(result_path.parent)
+            return result
+        if (inbox / job_id / ".processing").exists():
+            return {"job_id": job_id, "status": "running"}
+        if (inbox / job_id / "request.json").exists():
+            return {"job_id": job_id, "status": "queued"}
+        raise StoreError("Sandbox job was not found.")
+
+    def list_sandbox_runs(self, audit_id: str | None = None) -> list[dict[str, Any]]:
+        index_dir = self.store.root / "sandbox-index"
+        if not index_dir.exists():
+            return []
+        runs: list[dict[str, Any]] = []
+        for path in sorted(index_dir.glob("*.json")):
+            index = read_json(path)
+            if audit_id is not None and index.get("audit_id") != audit_id:
+                continue
+            try:
+                state = self.get_sandbox_run(index["job_id"])
+                index = {**index, "status": state.get("status", "unknown")}
+            except StoreError:
+                index = {**index, "status": "unavailable"}
+            runs.append(index)
+        return runs
+
     def get_audit(self, audit_id: str) -> dict[str, Any]:
+        return self._get_audit(audit_id, include_sandbox=True)
+
+    def _get_audit(self, audit_id: str, *, include_sandbox: bool) -> dict[str, Any]:
         self._validate_audit_id(audit_id)
         path = self.store.audits_root / audit_id / "summary.json"
         if not path.exists():
             raise StoreError("Audit was not found.")
-        return read_json(path)
+        summary = read_json(path)
+        if not include_sandbox:
+            return summary
+        sandbox_results = self._sandbox_results_for_audit(audit_id)
+        summary["sandbox_runs"] = sandbox_results
+        if sandbox_results:
+            static_findings = read_json(self.store.audits_root / audit_id / "findings.json")
+            summary["static_verdict"] = summary.get("verdict")
+            summary["verdict"] = self._combined_verdict(static_findings, sandbox_results)
+            summary["dynamic_execution_performed"] = any(
+                result.get("status") == "completed" for result in sandbox_results
+            )
+        return summary
 
     def get_findings(
         self,
@@ -201,6 +304,8 @@ class InspectionService:
     def generate_report(self, audit_id: str) -> dict[str, Any]:
         summary = self.get_audit(audit_id)
         findings = self.get_findings(audit_id)["findings"]
+        sandbox_runs = summary.get("sandbox_runs", [])
+        dynamic_completed = any(run.get("status") == "completed" for run in sandbox_runs)
         audit_dir = self.store.audits_root / audit_id
         report_path = audit_dir / "report.md"
         lines = [
@@ -209,10 +314,10 @@ class InspectionService:
             f"- 审查 ID：`{audit_id}`",
             f"- 制品 ID：`{summary['artifact_id']}`",
             f"- 结论：`{summary.get('verdict', 'unknown')}`",
-            f"- 发现数量：{len(findings)}",
-            "- 检验范围：只读静态分析；未执行目标程序",
+            f"- 静态发现数量：{len(findings)}",
+            f"- 沙箱执行任务：{len(sandbox_runs)}",
             "",
-            "> 静态检查未发现问题不代表程序安全。管理员权限、网络行为、动态载荷和真实部署条件仍需隔离验证。",
+            "> 静态检查未发现问题不代表程序安全。动态证据来自隔离 Worker 的有限观测，不等同于完整行为证明。",
             "",
             "## 优先发现",
             "",
@@ -236,6 +341,33 @@ class InspectionService:
                     "",
                 ]
             )
+        lines.extend(["## 沙箱 Worker 证据", ""])
+        if not sandbox_runs:
+            lines.append("本次审查没有已完成或排队的沙箱 Worker 任务。")
+        for run in sandbox_runs:
+            lines.extend(
+                [
+                    f"### `{run.get('job_id')}`",
+                    "",
+                    f"- 状态：`{run.get('status')}`",
+                    f"- 平台：`{run.get('platform')}`",
+                    f"- 目标：`{run.get('target')}`",
+                    f"- 退出码：`{run.get('exit_code')}`",
+                    f"- 超时：`{run.get('timed_out')}`",
+                    f"- 隔离标记有效：`{(run.get('isolation') or {}).get('valid')}`",
+                    f"- 进程事件：{len(run.get('processes') or [])}",
+                    f"- 网络事件：{len(run.get('connections') or [])}",
+                    f"- 打开文件事件：{len(run.get('open_files') or [])}",
+                    "",
+                ]
+            )
+            for dynamic in run.get("dynamic_findings") or []:
+                lines.append(
+                    f"- **[{dynamic['severity'].upper()}] {dynamic['title']}** "
+                    f"(`{dynamic['rule_id']}`, {dynamic['confidence']})：{dynamic['description']}"
+                )
+            if run.get("dynamic_findings"):
+                lines.append("")
         lines.extend(
             [
                 "## 引擎执行情况",
@@ -250,8 +382,10 @@ class InspectionService:
                 "",
                 "## 尚未验证",
                 "",
-                "- 未在沙箱中运行目标程序；",
-                "- 未验证进程、文件、注册表和网络等动态行为；",
+                "- 进程、连接和打开文件采用受限频率轮询，短时活动可能未被采集；"
+                if dynamic_completed
+                else "- 未在沙箱中运行目标程序；",
+                "- 动态证据只覆盖隔离工作区、一次性用户目录和 Windows 用户启动项，不代表完整系统行为；",
                 "- 未验证实际部署权限、数据访问范围和补偿控制。",
                 "",
             ]
@@ -281,7 +415,7 @@ class InspectionService:
                 "Set CPU, memory, wall-clock, file-count, and output quotas.",
                 "Destroy or roll back the worker after evidence collection.",
             ],
-            "approval_required_for": [
+            "restricted_execution_conditions": [
                 "administrator execution",
                 "internet or intranet access",
                 "driver or service loading",
@@ -317,6 +451,54 @@ class InspectionService:
             return "remediation_required"
         if Severity.MEDIUM in severities:
             return "manual_review_required"
+        return "insufficient_evidence_no_dynamic_test"
+
+    def _sandbox_spool(self) -> tuple[Path, Path]:
+        if self.settings.sandbox_spool_dir is None:
+            raise StoreError("Sandbox worker spool is not configured.")
+        root = self.settings.sandbox_spool_dir
+        inbox = root / "inbox"
+        outbox = root / "outbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        outbox.mkdir(parents=True, exist_ok=True)
+        return inbox, outbox
+
+    def _sandbox_results_for_audit(self, audit_id: str) -> list[dict[str, Any]]:
+        index_dir = self.store.root / "sandbox-index"
+        if not index_dir.exists():
+            return []
+        results: list[dict[str, Any]] = []
+        for path in sorted(index_dir.glob("*.json")):
+            index = read_json(path)
+            if index.get("audit_id") != audit_id:
+                continue
+            try:
+                state = self.get_sandbox_run(index["job_id"])
+            except StoreError as exc:
+                state = {"status": "unavailable", "error": str(exc)}
+            results.append({**index, **state})
+        return results
+
+    def _combined_verdict(
+        self,
+        static_findings: list[dict[str, Any]],
+        sandbox_results: list[dict[str, Any]],
+    ) -> str:
+        severities = {Severity(item["severity"]) for item in static_findings}
+        completed = False
+        for result in sandbox_results:
+            if result.get("status") == "completed":
+                completed = True
+            for item in result.get("dynamic_findings") or []:
+                severities.add(Severity(item["severity"]))
+        if Severity.CRITICAL in severities:
+            return "blocked"
+        if Severity.HIGH in severities:
+            return "remediation_required"
+        if Severity.MEDIUM in severities:
+            return "manual_review_required"
+        if completed:
+            return "conditional_pass_bounded_scope"
         return "insufficient_evidence_no_dynamic_test"
 
     def _validate_audit_id(self, audit_id: str) -> None:

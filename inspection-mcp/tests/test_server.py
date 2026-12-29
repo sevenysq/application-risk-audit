@@ -25,6 +25,9 @@ def test_mcp_exposes_only_fixed_inspection_tools(tmp_path: Path) -> None:
         "get_findings",
         "generate_report",
         "generate_sandbox_plan",
+        "submit_sandbox_run",
+        "get_sandbox_run",
+        "list_sandbox_runs",
     }
     assert "run_shell" not in names
     assert "execute_program" not in names

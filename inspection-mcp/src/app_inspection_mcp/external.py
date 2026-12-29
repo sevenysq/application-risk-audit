@@ -258,7 +258,7 @@ class ExternalEngines:
                         target,
                         None,
                         str(item.get("Description") or "Trivy matched a known vulnerability."),
-                        "Confirm dependency reachability and upgrade or remove the affected component.",
+                        "Verify dependency reachability and upgrade or remove the affected component.",
                     )
                 )
             for item in result.get("Misconfigurations") or []:

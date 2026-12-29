@@ -137,7 +137,7 @@ RULES = (
         "Recursive deletion is present",
         r"\bRemove-Item\b[^\r\n]*-Recurse|\b(?:rm|del|rd|rmdir)\b[^\r\n]*(?:-rf|/s)\b",
         "Recursive deletion can destroy data if a path is wrong or attacker-controlled.",
-        "Constrain deletion to an explicit workspace and require an allow-list and confirmation.",
+        "Constrain deletion to an explicit workspace and enforce an allow-list policy gate.",
     ),
     _rule(
         "NET-001", "network", Severity.LOW, "medium",

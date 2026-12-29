@@ -83,8 +83,33 @@ def create_server(service: InspectionService | None = None) -> FastMCP:
 
     @server.tool()
     def generate_sandbox_plan(artifact_id: str, platform: str = "windows") -> dict[str, Any]:
-        """Generate required isolation and approval controls without running the artifact."""
+        """Generate isolation controls without running the artifact."""
         return resolved_service.generate_sandbox_plan(artifact_id, platform)
+
+    @server.tool()
+    def submit_sandbox_run(
+        audit_id: str,
+        target: str,
+        worker_platform: str = "windows",
+        timeout_seconds: int = 60,
+    ) -> dict[str, Any]:
+        """Queue one fixed target for a separately deployed disposable VM worker."""
+        return resolved_service.submit_sandbox_run(
+            audit_id,
+            target,
+            worker_platform=worker_platform,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @server.tool()
+    def get_sandbox_run(job_id: str) -> dict[str, Any]:
+        """Read worker status and bounded runtime evidence without executing the target."""
+        return resolved_service.get_sandbox_run(job_id)
+
+    @server.tool()
+    def list_sandbox_runs(audit_id: str | None = None) -> list[dict[str, Any]]:
+        """List sandbox jobs, optionally filtered to one audit."""
+        return resolved_service.list_sandbox_runs(audit_id)
 
     return server
 
