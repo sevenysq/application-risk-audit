@@ -24,6 +24,7 @@ from .config import IsolationError, WorkerSettings
 
 MAX_RUNTIME_SECONDS = 300
 MAX_REQUEST_BYTES = 64 * 1024
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def utc_now() -> str:
@@ -44,6 +45,18 @@ def redact_text(value: str) -> str:
         text,
     )
     return text
+
+
+def canonical_bytes(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha256_json(value: Any) -> str:
+    return sha256_bytes(canonical_bytes(value))
 
 
 def sha256_file(path: Path) -> str:
@@ -192,6 +205,118 @@ def _sandbox_environment(workspace: Path, home: Path, temp: Path) -> dict[str, s
     return env
 
 
+def _prepare_target_directories(work_root: Path, settings: WorkerSettings) -> None:
+    if os.name == "nt":
+        icacls = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe")
+        principal = settings.target_user if settings.target_domain in {"", "."} else f"{settings.target_domain}\\{settings.target_user}"
+        completed = subprocess.run(
+            [icacls, str(work_root), "/grant", principal + ":(OI)(CI)M", "/T", "/Q", "/C"],
+            shell=False,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise IsolationError("Unable to grant the isolated target directory to the target identity.")
+        return
+    import pwd
+
+    entry = pwd.getpwnam(settings.target_user)
+    if os.geteuid() not in {0, entry.pw_uid}:
+        raise IsolationError("Worker requires root to run the target as a different Linux user.")
+    if os.geteuid() == 0:
+        os.chown(work_root, entry.pw_uid, entry.pw_gid)
+        for current, directories, files in os.walk(work_root):
+            os.chown(current, entry.pw_uid, entry.pw_gid)
+            for name in directories:
+                os.chown(Path(current) / name, entry.pw_uid, entry.pw_gid)
+            for name in files:
+                os.chown(Path(current) / name, entry.pw_uid, entry.pw_gid)
+
+
+def _start_target_process(
+    command: list[str],
+    workspace: Path,
+    environment: dict[str, str],
+    stdout_path: Path,
+    stderr_path: Path,
+    settings: WorkerSettings,
+    work_root: Path,
+    control_root: Path,
+) -> subprocess.Popen:
+    if os.name == "nt":
+        script = control_root / "launch-target.ps1"
+        spec_path = control_root / "launch-spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "file": command[0],
+                    "arguments": command[1:],
+                    "cwd": str(workspace),
+                    "stdout": str(stdout_path),
+                    "stderr": str(stderr_path),
+                    "domain": settings.target_domain,
+                    "user": settings.target_user,
+                }
+            ),
+            encoding="utf-8",
+        )
+        script.write_text(
+            """
+$spec = Get-Content -Raw -LiteralPath '__SPEC__' | ConvertFrom-Json
+$secure = ConvertTo-SecureString $env:INSPECTION_SANDBOX_TARGET_PASSWORD -AsPlainText -Force
+$principal = if ($spec.domain -and $spec.domain -ne '.') { "$($spec.domain)\\$($spec.user)" } else { $spec.user }
+$credential = [System.Management.Automation.PSCredential]::new($principal, $secure)
+Remove-Item Env:INSPECTION_SANDBOX_TARGET_PASSWORD -ErrorAction SilentlyContinue
+$quoted = @()
+foreach ($argument in @($spec.arguments)) {
+    $quoted += '"' + ([string]$argument).Replace('"', '\\"') + '"'
+}
+$process = Start-Process -FilePath $spec.file -ArgumentList ($quoted -join ' ') `
+    -WorkingDirectory $spec.cwd -Credential $credential `
+    -RedirectStandardOutput $spec.stdout -RedirectStandardError $spec.stderr -PassThru
+$process.WaitForExit()
+exit $process.ExitCode
+""".replace("__SPEC__", str(spec_path)),
+            encoding="utf-8-sig",
+        )
+        helper_env = dict(environment)
+        helper_env["INSPECTION_SANDBOX_TARGET_PASSWORD"] = settings.target_password
+        powershell = str(
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        return subprocess.Popen(
+            [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            cwd=control_root,
+            env=helper_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            creationflags=0x08000000,
+        )
+    import pwd
+
+    entry = pwd.getpwnam(settings.target_user)
+    with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+        return subprocess.Popen(
+            command,
+            cwd=workspace,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout_handle,
+            stderr=stderr_handle,
+            shell=False,
+            user=entry.pw_uid if os.geteuid() == 0 else None,
+            group=entry.pw_gid if os.geteuid() == 0 else None,
+            extra_groups=[] if os.geteuid() == 0 else None,
+        )
+
+
 def _registry_snapshot() -> dict[str, dict[str, str]]:
     if os.name != "nt":
         return {}
@@ -236,11 +361,19 @@ def _registry_diff(before: dict[str, dict[str, str]], after: dict[str, dict[str,
 
 
 class RuntimeMonitor:
-    def __init__(self, root_pid: int, baseline: set[int], started: float, settings: WorkerSettings):
+    def __init__(
+        self,
+        root_pid: int,
+        baseline: set[int],
+        started: float,
+        settings: WorkerSettings,
+        ignored_pids: set[int] | None = None,
+    ):
         self.root_pid = root_pid
         self.baseline = baseline
         self.started = started
         self.settings = settings
+        self.ignored_pids = ignored_pids or set()
         self.processes: dict[int, dict[str, Any]] = {}
         self.connections: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.open_files: dict[tuple[int, str], dict[str, Any]] = {}
@@ -254,6 +387,9 @@ class RuntimeMonitor:
                 info = process.info
                 pid = int(info["pid"])
                 created = float(info.get("create_time") or 0)
+                if pid in self.ignored_pids:
+                    observed_pids.add(pid)
+                    continue
                 if pid == os.getpid() or pid in self.baseline or created < self.started - 1.0:
                     continue
                 if pid not in self.processes and len(self.processes) < self.settings.max_events:
@@ -432,6 +568,7 @@ def inspect_isolation(settings: WorkerSettings) -> dict[str, Any]:
         "mode": settings.mode,
         "network": settings.network,
         "ephemeral": settings.ephemeral,
+        "target_identity": settings.target_user or None,
         "error": error,
         "platform": "windows" if os.name == "nt" else "linux",
         "python": platform_module.python_version(),
@@ -439,20 +576,32 @@ def inspect_isolation(settings: WorkerSettings) -> dict[str, Any]:
     }
 
 
-def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> dict[str, Any]:
+def execute_job(
+    job_dir: Path,
+    result_dir: Path,
+    settings: WorkerSettings,
+    *,
+    launcher=None,
+) -> dict[str, Any]:
     job_dir = job_dir.resolve()
     result_dir = result_dir.resolve()
     result_dir.mkdir(parents=True, exist_ok=True)
     request_path = job_dir / "request.json"
     request: dict[str, Any] = {}
     started_at = utc_now()
-    local_root: Path | None = None
+    work_root: Path | None = None
+    control_root: Path | None = None
     try:
         if request_path.stat().st_size > MAX_REQUEST_BYTES:
             raise ValueError("Sandbox request exceeds maximum size.")
         request = json.loads(request_path.read_text(encoding="utf-8"))
         settings.assert_isolated()
         job_id = str(request["job_id"])
+        nonce = str(request["nonce"])
+        payload_digest = str(request["payload_digest"])
+        if not HEX64.fullmatch(nonce) or not HEX64.fullmatch(payload_digest):
+            raise ValueError("Sandbox request binding digest is invalid.")
+        request_digest = sha256_json(request)
         timeout = int(request.get("timeout_seconds", 60))
         if timeout < 1 or timeout > MAX_RUNTIME_SECONDS:
             raise ValueError(f"timeout_seconds must be between 1 and {MAX_RUNTIME_SECONDS}.")
@@ -461,14 +610,16 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
         payload = job_dir / "payload"
         if not payload.is_dir() or payload.is_symlink():
             raise ValueError("Job payload directory is missing.")
-        local_root = Path(tempfile.mkdtemp(prefix="inspection-sandbox-job-"))
-        workspace = local_root / "workspace"
-        home = local_root / "home"
-        temp = local_root / "temp"
-        runtime_logs = local_root / "runtime-logs"
-        for directory in (home, temp, runtime_logs):
+        work_root = Path(tempfile.mkdtemp(prefix="inspection-sandbox-work-"))
+        control_root = Path(tempfile.mkdtemp(prefix="inspection-sandbox-control-"))
+        workspace = work_root / "workspace"
+        home = work_root / "home"
+        temp = work_root / "temp"
+        target_io = work_root / "target-io"
+        for directory in (home, temp, target_io):
             directory.mkdir(parents=True)
         _copy_tree_no_symlinks(payload, workspace)
+        _prepare_target_directories(work_root, settings)
         target = (workspace / Path(*relative_target.split("/"))).resolve()
         if not target.is_file() or workspace not in target.parents:
             raise ValueError("Target file is not present in the job payload.")
@@ -481,39 +632,38 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
         }
         registry_before = _registry_snapshot()
         baseline = {process.pid for process in psutil.process_iter()}
-        stdout_path = runtime_logs / "stdout.log"
-        stderr_path = runtime_logs / "stderr.log"
-        creationflags = 0x00000200 if os.name == "nt" else 0  # CREATE_NEW_PROCESS_GROUP
+        stdout_path = target_io / "stdout.log"
+        stderr_path = target_io / "stderr.log"
         launch_time = time.time()
         start_monotonic = time.monotonic()
         timed_out = False
         orphan_pids: list[int] = []
-        with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
-            process = subprocess.Popen(
-                command,
-                cwd=workspace,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=stdout_handle,
-                stderr=stderr_handle,
-                shell=False,
-                creationflags=creationflags,
-                start_new_session=os.name != "nt",
-            )
-            monitor = RuntimeMonitor(process.pid, baseline, launch_time, settings)
-            while process.poll() is None:
-                monitor.poll()
-                if time.monotonic() - start_monotonic >= timeout:
-                    timed_out = True
-                    monitor.terminate_new_processes()
-                    break
-                time.sleep(max(settings.poll_interval_ms, 10) / 1000)
+        start = launcher or _start_target_process
+        process = start(
+            command,
+            workspace,
+            environment,
+            stdout_path,
+            stderr_path,
+            settings,
+            work_root,
+            control_root,
+        )
+        ignored = {process.pid} if os.name == "nt" and launcher is None else set()
+        monitor = RuntimeMonitor(process.pid, baseline, launch_time, settings, ignored)
+        while process.poll() is None:
             monitor.poll()
-            orphan_pids = monitor.terminate_new_processes()
-            try:
-                exit_code = process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                exit_code = None
+            if time.monotonic() - start_monotonic >= timeout:
+                timed_out = True
+                monitor.terminate_new_processes()
+                break
+            time.sleep(max(settings.poll_interval_ms, 10) / 1000)
+        monitor.poll()
+        orphan_pids = monitor.terminate_new_processes()
+        try:
+            exit_code = process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            exit_code = None
         time.sleep(0.2)
         after = {
             "workspace": snapshot_tree(workspace),
@@ -536,6 +686,9 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
             "job_id": job_id,
             "artifact_id": request.get("artifact_id"),
             "audit_id": request.get("audit_id"),
+            "nonce": nonce,
+            "request_digest": request_digest,
+            "payload_digest": payload_digest,
             "status": "completed",
             "started_at": started_at,
             "finished_at": utc_now(),
@@ -573,6 +726,9 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
             "job_id": request.get("job_id"),
             "artifact_id": request.get("artifact_id"),
             "audit_id": request.get("audit_id"),
+            "nonce": request.get("nonce"),
+            "request_digest": sha256_json(request) if request else None,
+            "payload_digest": request.get("payload_digest"),
             "status": "failed",
             "started_at": started_at,
             "finished_at": utc_now(),
@@ -583,8 +739,10 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
         _write_result(result_dir, result)
         return result
     finally:
-        if local_root is not None:
-            shutil.rmtree(local_root, ignore_errors=True)
+        if work_root is not None:
+            shutil.rmtree(work_root, ignore_errors=True)
+        if control_root is not None:
+            shutil.rmtree(control_root, ignore_errors=True)
 
 
 def _refused_result(
@@ -599,6 +757,9 @@ def _refused_result(
         "job_id": request.get("job_id"),
         "artifact_id": request.get("artifact_id"),
         "audit_id": request.get("audit_id"),
+        "nonce": request.get("nonce"),
+        "request_digest": sha256_json(request) if request else None,
+        "payload_digest": request.get("payload_digest"),
         "status": "refused",
         "started_at": started_at,
         "finished_at": utc_now(),

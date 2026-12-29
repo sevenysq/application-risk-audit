@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import shutil
 import uuid
 from collections import Counter
@@ -8,11 +9,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from . import __version__
 from .analyzer import BuiltInAnalyzer
 from .config import Settings
 from .external import ExternalEngines
 from .models import SEVERITY_ORDER, EngineResult, Finding, Severity
+from .sandbox_protocol import (
+    ProtocolError,
+    SandboxAttestation,
+    SandboxResult,
+    load_public_key,
+    sha256_bytes,
+    sha256_json,
+    verify_attestation,
+)
 from .store import ArtifactStore, StoreError, read_json, utc_now, write_json
 
 
@@ -22,6 +34,11 @@ class InspectionService:
         self.store = ArtifactStore(settings)
         self.analyzer = BuiltInAnalyzer(settings)
         self.external = ExternalEngines(settings)
+        self.sandbox_public_key = (
+            load_public_key(settings.sandbox_public_key_path)
+            if settings.sandbox_public_key_path is not None
+            else None
+        )
 
     def get_capabilities(self) -> dict[str, Any]:
         return {
@@ -42,9 +59,11 @@ class InspectionService:
             "builtin_analyzer": {"available": True, "enabled": True},
             "external_engines": self.external.capabilities(),
             "sandbox_worker": {
-                "configured": self.settings.sandbox_spool_dir is not None,
+                "configured": self.settings.sandbox_spool_dir is not None and self.sandbox_public_key is not None,
                 "spool_dir": str(self.settings.sandbox_spool_dir) if self.settings.sandbox_spool_dir else None,
+                "attestation_public_key_configured": self.sandbox_public_key is not None,
                 "execution_location": "external-isolated-worker",
+                "release_authority": "none",
             },
             "tools_do_not_provide": [
                 "arbitrary shell",
@@ -159,6 +178,8 @@ class InspectionService:
                 "severity_counts": {severity.value: counts.get(severity.value, 0) for severity in reversed(Severity)},
                 "engines": [result.to_dict() for result in engine_results],
                 "dynamic_execution_performed": False,
+                "automatic_release_authorized": False,
+                "release_authority": "none",
                 "scope_note": "Static evidence only. A clean static result does not prove the artifact is safe.",
             }
             write_json(audit_dir / "findings.json", [finding.to_dict() for finding in findings])
@@ -193,6 +214,17 @@ class InspectionService:
             raise StoreError("timeout_seconds must be between 1 and 300.")
         artifact_id = summary["artifact_id"]
         manifest = self.store.get_manifest(artifact_id)
+        payload_digest = sha256_json(
+            {
+                "files": sorted(
+                    [
+                        {"path": item["path"], "size": item["size"], "sha256": item["sha256"]}
+                        for item in manifest["files"]
+                    ],
+                    key=lambda item: item["path"],
+                )
+            }
+        )
         normalized_target = target.replace("\\", "/").lstrip("./")
         if normalized_target not in {entry["path"] for entry in manifest["files"]}:
             raise StoreError("Target is not present in the registered artifact manifest.")
@@ -207,10 +239,13 @@ class InspectionService:
                 "job_id": job_id,
                 "artifact_id": artifact_id,
                 "audit_id": audit_id,
+                "nonce": secrets.token_hex(32),
+                "payload_digest": payload_digest,
                 "target": normalized_target,
                 "platform": platform_name,
                 "timeout_seconds": timeout_seconds,
             }
+            request_digest = sha256_json(request)
             write_json(temporary / "request.json", request)
             temporary.replace(destination)
         except Exception:
@@ -223,6 +258,9 @@ class InspectionService:
             "target": normalized_target,
             "platform": platform_name,
             "timeout_seconds": timeout_seconds,
+            "nonce": request["nonce"],
+            "payload_digest": payload_digest,
+            "request_digest": request_digest,
             "created_at": utc_now(),
         }
         write_json(self.store.root / "sandbox-index" / (job_id + ".json"), index)
@@ -234,9 +272,19 @@ class InspectionService:
         inbox, outbox = self._sandbox_spool()
         result_path = outbox / job_id / "result.json"
         if result_path.exists():
-            result = read_json(result_path)
-            result["evidence_directory"] = str(result_path.parent)
-            return result
+            index_path = self.store.root / "sandbox-index" / (job_id + ".json")
+            if not index_path.exists():
+                return self._unverified(job_id, "Sandbox job index is missing.")
+            try:
+                return self._verified_sandbox_result(
+                    job_id,
+                    read_json(index_path),
+                    inbox / job_id / "request.json",
+                    result_path,
+                    outbox / job_id / "attestation.json",
+                )
+            except (OSError, ValueError, ProtocolError, ValidationError) as exc:
+                return self._unverified(job_id, str(exc))
         if (inbox / job_id / ".processing").exists():
             return {"job_id": job_id, "status": "running"}
         if (inbox / job_id / "request.json").exists():
@@ -278,8 +326,12 @@ class InspectionService:
             summary["static_verdict"] = summary.get("verdict")
             summary["verdict"] = self._combined_verdict(static_findings, sandbox_results)
             summary["dynamic_execution_performed"] = any(
-                result.get("status") == "completed" for result in sandbox_results
+                result.get("status") == "completed"
+                and (result.get("verification") or {}).get("valid") is True
+                for result in sandbox_results
             )
+        summary["automatic_release_authorized"] = False
+        summary["release_authority"] = "none"
         return summary
 
     def get_findings(
@@ -305,7 +357,11 @@ class InspectionService:
         summary = self.get_audit(audit_id)
         findings = self.get_findings(audit_id)["findings"]
         sandbox_runs = summary.get("sandbox_runs", [])
-        dynamic_completed = any(run.get("status") == "completed" for run in sandbox_runs)
+        dynamic_completed = any(
+            run.get("status") == "completed"
+            and (run.get("verification") or {}).get("valid") is True
+            for run in sandbox_runs
+        )
         audit_dir = self.store.audits_root / audit_id
         report_path = audit_dir / "report.md"
         lines = [
@@ -350,6 +406,7 @@ class InspectionService:
                     f"### `{run.get('job_id')}`",
                     "",
                     f"- 状态：`{run.get('status')}`",
+                    f"- 验签状态：`{(run.get('verification') or {}).get('valid', False)}`",
                     f"- 平台：`{run.get('platform')}`",
                     f"- 目标：`{run.get('target')}`",
                     f"- 退出码：`{run.get('exit_code')}`",
@@ -454,14 +511,83 @@ class InspectionService:
         return "insufficient_evidence_no_dynamic_test"
 
     def _sandbox_spool(self) -> tuple[Path, Path]:
-        if self.settings.sandbox_spool_dir is None:
-            raise StoreError("Sandbox worker spool is not configured.")
+        if self.settings.sandbox_spool_dir is None or self.sandbox_public_key is None:
+            raise StoreError("Sandbox worker spool and trusted public key are required.")
         root = self.settings.sandbox_spool_dir
         inbox = root / "inbox"
         outbox = root / "outbox"
         inbox.mkdir(parents=True, exist_ok=True)
         outbox.mkdir(parents=True, exist_ok=True)
         return inbox, outbox
+
+    def _unverified(self, job_id: str, error: str) -> dict[str, Any]:
+        return {
+            "job_id": job_id,
+            "status": "unverified",
+            "verification": {"valid": False, "error": error[:1000]},
+            "dynamic_findings": [],
+        }
+
+    def _verified_sandbox_result(
+        self,
+        job_id: str,
+        index: dict[str, Any],
+        request_path: Path,
+        result_path: Path,
+        attestation_path: Path,
+    ) -> dict[str, Any]:
+        if self.sandbox_public_key is None:
+            raise ProtocolError("Trusted worker public key is not configured.")
+        if not request_path.is_file() or not attestation_path.is_file():
+            raise ProtocolError("Request or attestation file is missing.")
+        request_bytes = request_path.read_bytes()
+        result_bytes = result_path.read_bytes()
+        if len(request_bytes) > 64 * 1024:
+            raise ProtocolError("Sandbox request exceeds protocol size limit.")
+        if len(result_bytes) > 20 * 1024 * 1024:
+            raise ProtocolError("Sandbox result exceeds protocol size limit.")
+        request = json.loads(request_bytes.decode("utf-8"))
+        result = SandboxResult.model_validate_json(result_bytes)
+        attestation = SandboxAttestation.model_validate_json(attestation_path.read_bytes())
+        request_digest = sha256_json(request)
+        expected = {
+            "job_id": job_id,
+            "artifact_id": index["artifact_id"],
+            "audit_id": index["audit_id"],
+            "nonce": index["nonce"],
+            "payload_digest": index["payload_digest"],
+            "request_digest": request_digest,
+        }
+        if request_digest != index.get("request_digest"):
+            raise ProtocolError("Request digest does not match the control job index.")
+        for field in ("job_id", "artifact_id", "audit_id", "nonce", "payload_digest"):
+            value = expected[field]
+            if request.get(field) != value:
+                raise ProtocolError(f"Request field does not match job index: {field}")
+            if getattr(result, field) != value:
+                raise ProtocolError(f"Result field does not match job binding: {field}")
+        if result.request_digest != request_digest:
+            raise ProtocolError("Result request_digest does not match request content.")
+        result_digest = sha256_bytes(result_bytes)
+        if attestation.result_sha256 != result_digest:
+            raise ProtocolError("Result digest does not match the signed attestation.")
+        for field in ("job_id", "nonce", "request_digest", "payload_digest"):
+            if getattr(attestation, field) != expected[field]:
+                raise ProtocolError(f"Attestation binding mismatch: {field}")
+        if result.status == "completed" and (
+            result.target != index["target"] or result.platform != index["platform"]
+        ):
+            raise ProtocolError("Result target or platform does not match job index.")
+        verify_attestation(attestation, self.sandbox_public_key)
+        payload = result.model_dump(mode="json")
+        payload["evidence_directory"] = str(result_path.parent)
+        payload["verification"] = {
+            "valid": True,
+            "signer_id": attestation.signer_id,
+            "signed_at": attestation.signed_at,
+            "result_sha256": result_digest,
+        }
+        return payload
 
     def _sandbox_results_for_audit(self, audit_id: str) -> list[dict[str, Any]]:
         index_dir = self.store.root / "sandbox-index"
@@ -487,10 +613,11 @@ class InspectionService:
         severities = {Severity(item["severity"]) for item in static_findings}
         completed = False
         for result in sandbox_results:
-            if result.get("status") == "completed":
+            verified = (result.get("verification") or {}).get("valid") is True
+            if result.get("status") == "completed" and verified:
                 completed = True
-            for item in result.get("dynamic_findings") or []:
-                severities.add(Severity(item["severity"]))
+                for item in result.get("dynamic_findings") or []:
+                    severities.add(Severity(item["severity"]))
         if Severity.CRITICAL in severities:
             return "blocked"
         if Severity.HIGH in severities:

@@ -1,0 +1,4 @@
+# Runtime lock tested with CPython 3.12 on 2026-12-29.
+cffi==2.1.1
+cryptography==51.0.1
+pycparser==3.12

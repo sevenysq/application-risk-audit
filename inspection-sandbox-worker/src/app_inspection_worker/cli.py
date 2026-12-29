@@ -21,7 +21,7 @@ def _job_directories(inbox: Path) -> list[Path]:
     )
 
 
-def _watch(inbox: Path, outbox: Path, settings: WorkerSettings) -> int:
+def _serve_one(inbox: Path, outbox: Path, settings: WorkerSettings) -> int:
     settings.assert_isolated()
     inbox.mkdir(parents=True, exist_ok=True)
     outbox.mkdir(parents=True, exist_ok=True)
@@ -42,6 +42,7 @@ def _watch(inbox: Path, outbox: Path, settings: WorkerSettings) -> int:
                 if destination.exists():
                     shutil.rmtree(destination)
                 temporary.replace(destination)
+                return 0
             finally:
                 try:
                     lock.unlink()
@@ -60,9 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run-job", help="Execute one job directory and write evidence to a result directory.")
     run.add_argument("--job-dir", type=Path, required=True)
     run.add_argument("--result-dir", type=Path, required=True)
-    watch = commands.add_parser("watch", help="Process queued single-job inbox directories.")
+    watch = commands.add_parser("serve-one", help="Process exactly one job and exit for VM destruction.")
     watch.add_argument("--inbox", type=Path, required=True)
     watch.add_argument("--outbox", type=Path, required=True)
+    alias = commands.add_parser("watch", help="Compatibility alias for serve-one; exits after one job.")
+    alias.add_argument("--inbox", type=Path, required=True)
+    alias.add_argument("--outbox", type=Path, required=True)
     return parser
 
 
@@ -82,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 1
     try:
-        return _watch(args.inbox, args.outbox, settings)
+        return _serve_one(args.inbox, args.outbox, settings)
     except IsolationError as exc:
         print(str(exc), file=sys.stderr)
         return 2

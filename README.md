@@ -44,6 +44,10 @@ Copy-Item -Recurse . "$env:USERPROFILE\.codex\skills\application-risk-audit"
 
 `inspection-sandbox-worker/` 是独立的丢弃式 VM 运行 Worker。它从 spool 读取固定任务，在清理后的环境变量和一次性目录中运行目标，限制时间并终止进程树，采集进程、网络、打开文件、文件变化、Windows 用户启动项和脱敏日志。Worker 的隔离标记缺失时拒绝执行目标。部署和证据格式见 `inspection-sandbox-worker/README.md`。
 
+`inspection-sandbox-attestor/` 属于 VM 外的可信编排主机，只接收已停止 VM 的 request/result，核对任务绑定后使用 Guest 无法访问的 Ed25519 私钥签名结果。
+
+`inspection-release-gate/` 是独立确定性发布门禁。它不调用 LLM，不信任 MCP verdict；只有严格验签的沙箱结果、完成的必需引擎和满足当前政策时才能输出 `allow`。MCP 始终返回 `automatic_release_authorized=false`，不拥有发布权限。
+
 ## 使用示例
 
 ```text

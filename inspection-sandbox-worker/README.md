@@ -18,9 +18,14 @@
 INSPECTION_SANDBOX_MODE=isolated
 INSPECTION_SANDBOX_NETWORK=disabled
 INSPECTION_SANDBOX_EPHEMERAL=true
+INSPECTION_SANDBOX_TARGET_USER=sandbox
+INSPECTION_SANDBOX_TARGET_PASSWORD=<VM-local-target-account-password>
+INSPECTION_SANDBOX_TARGET_DOMAIN=.
 ```
 
 缺少任一标记时，`run-job` 和 `watch` 将目标状态写为 `refused`，目标程序不会启动。生产部署还应在虚拟机管理层强制无凭据、无生产网络、一次性磁盘和任务后回滚。
+
+Worker 与目标使用不同系统账号。Linux Worker 需要 root 才能切换到目标低权限用户；Windows 通过独立本地账号和 `Start-Process -Credential` 启动目标。目标环境不继承目标账号密码。
 
 ## 安装
 
@@ -87,15 +92,15 @@ Worker 将 `payload` 复制到本地一次性工作区，在固定解释器中�
 - Windows 启动项变化：当前用户 Run/RunOnce 注册表键；
 - 动态发现：持久化、非回环网络连接、高能力子进程和一次性目录写入。
 
-## 队列模式
+## 单任务模式
 
 ```powershell
-.\.venv\Scripts\application-inspection-sandbox-worker.exe watch `
+.\.venv\Scripts\application-inspection-sandbox-worker.exe serve-one `
   --inbox C:\SandboxSpool\inbox `
   --outbox C:\SandboxSpool\outbox
 ```
 
-Worker 按目录处理 `request.json`，结果先写入临时目录，再原子替换到 outbox。队列 VM 每次只能挂载一个 job；生产编排层应在任务完成后销毁该 VM。
+`serve-one` 只处理一个 job 后退出；`watch` 是兼容别名，行为相同。生产编排层在该进程退出、结果导出后销毁 VM，禁止在同台 VM 处理第二个任务。
 
 ## 固定目标类型
 

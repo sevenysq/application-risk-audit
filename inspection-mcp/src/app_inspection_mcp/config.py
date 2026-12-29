@@ -17,6 +17,7 @@ class Settings:
     allowed_roots: tuple[Path, ...]
     external_engines: tuple[str, ...] = ()
     sandbox_spool_dir: Path | None = None
+    sandbox_public_key_path: Path | None = None
     max_files: int = 20_000
     max_total_bytes: int = 512 * 1024 * 1024
     max_file_bytes: int = 64 * 1024 * 1024
@@ -40,6 +41,9 @@ class Settings:
             external_engines=engines,
             sandbox_spool_dir=Path(os.environ["INSPECTION_MCP_SANDBOX_SPOOL_DIR"]).resolve()
             if os.environ.get("INSPECTION_MCP_SANDBOX_SPOOL_DIR")
+            else None,
+            sandbox_public_key_path=Path(os.environ["INSPECTION_MCP_SANDBOX_PUBLIC_KEY_PATH"]).resolve()
+            if os.environ.get("INSPECTION_MCP_SANDBOX_PUBLIC_KEY_PATH")
             else None,
             semgrep_config=os.environ.get("INSPECTION_MCP_SEMGREP_CONFIG") or None,
         )

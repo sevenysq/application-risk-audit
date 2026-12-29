@@ -64,6 +64,7 @@ python -m pip install -e .
 $env:INSPECTION_MCP_DATA_DIR = 'D:\AppInspection\data'
 $env:INSPECTION_MCP_ALLOWED_ROOTS = 'D:\EmployeeSubmissions'
 $env:INSPECTION_MCP_SANDBOX_SPOOL_DIR = 'D:\AppInspection\sandbox-spool'
+$env:INSPECTION_MCP_SANDBOX_PUBLIC_KEY_PATH = 'D:\AppInspection\keys\attestor-public.pem'
 $env:INSPECTION_MCP_ENGINES = 'gitleaks,trivy'
 .\.venv\Scripts\application-inspection-mcp.exe
 ```
@@ -90,6 +91,7 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
         "INSPECTION_MCP_DATA_DIR": "<ABSOLUTE_PATH_TO_DATA>",
         "INSPECTION_MCP_ALLOWED_ROOTS": "<ABSOLUTE_PATH_TO_SUBMISSIONS>",
         "INSPECTION_MCP_SANDBOX_SPOOL_DIR": "<ABSOLUTE_PATH_TO_SPOOL>",
+        "INSPECTION_MCP_SANDBOX_PUBLIC_KEY_PATH": "<ABSOLUTE_PATH_TO_ATTESTOR_PUBLIC_KEY>",
         "INSPECTION_MCP_ENGINES": "gitleaks,trivy"
       }
     }
@@ -108,6 +110,7 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
 - 不会把父进程中的 Token 类环境变量传给外部扫描器。
 - Secret 证据只记录规则、文件和行号，不记录匹配值。
 - MCP 进程不执行目标；`submit_sandbox_run` 只把任务写入 spool，执行由独立 VM Worker 完成。
+- spool 配置还必须提供固定 Ed25519 公钥。控制端严格校验结果 Schema、nonce、请求摘要、payload 摘要、结果 SHA-256 和签名；未验签结果状态为 `unverified`，不会合并进结论。
 - Worker 必须由 VM 镜像和防火墙强制无凭据、无生产网络、可丢弃；Worker 的环境标记不替代基础设施隔离。
 - 未发现静态问题不能解释为程序安全；报告结论会保留动态未测试的限制。
 
@@ -117,7 +120,7 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
 - `remediation_required`：发现 High，至少修复后重新审查。
 - `manual_review_required`：只有 Medium，需要人工复核部署条件。
 - `insufficient_evidence_no_dynamic_test`：没有 High/Critical，但当前版本未做动态测试，不能自动放行。
-- `conditional_pass_bounded_scope`：静态和已完成的沙箱任务均未发现 Medium 以上发现，仅在已测试范围和有界试运行条件内通过。
+- `conditional_pass_bounded_scope`：静态和已验签沙箱任务均未发现 Medium 以上发现；该字段仍不是发布许可，`automatic_release_authorized` 固定为 `false`。
 
 ## 独立沙箱 Worker
 
@@ -131,5 +134,7 @@ $env:INSPECTION_MCP_SEMGREP_CONFIG = 'D:\AppInspection\rules\department.yml'
 - 生成动态发现并合并到原有静态审查结论。
 
 Worker 只能从一次性 VM 使用。它要求镜像预置 `INSPECTION_SANDBOX_MODE=isolated`、`INSPECTION_SANDBOX_NETWORK=disabled`、`INSPECTION_SANDBOX_EPHEMERAL=true`，缺少任一标记时拒绝执行目标。
+
+生产自动发布只能由独立的 `inspection-release-gate` 读取验签证据并重新执行确定性政策；Skill 和 MCP 的结论不进入发布授权链。
 
 本项目采用仓库根目录 MIT License。第三方扫描器由各自项目授权，本项目不分发其源码。

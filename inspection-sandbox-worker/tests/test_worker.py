@@ -2,13 +2,37 @@ from __future__ import annotations
 
 import json
 import os
+import getpass
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from app_inspection_worker.config import WorkerSettings
 from app_inspection_worker.runtime import _dynamic_findings, execute_job, inspect_isolation
 
 
-ISOLATED = WorkerSettings(mode="isolated", network="disabled", ephemeral=True, poll_interval_ms=20)
+ISOLATED = WorkerSettings(
+    mode="isolated",
+    network="disabled",
+    ephemeral=True,
+    poll_interval_ms=20,
+    target_user=getpass.getuser(),
+    target_password="test-only-password",
+)
+
+
+def current_user_launcher(command, workspace, environment, stdout_path, stderr_path, *_):
+    with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+        return subprocess.Popen(
+            command,
+            cwd=workspace,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout_handle,
+            stderr=stderr_handle,
+            shell=False,
+        )
 
 
 def make_job(tmp_path: Path, script: str, *, timeout: int = 5, target: str = "tool.py") -> Path:
@@ -24,6 +48,8 @@ def make_job(tmp_path: Path, script: str, *, timeout: int = 5, target: str = "to
                 "job_id": "job-test",
                 "artifact_id": "art-test",
                 "audit_id": "aud-test",
+                "nonce": "a" * 64,
+                "payload_digest": "b" * 64,
                 "platform": platform,
                 "target": target,
                 "timeout_seconds": timeout,
@@ -48,6 +74,18 @@ def test_worker_refuses_without_isolation_markers(tmp_path: Path) -> None:
     assert not (job / "payload" / "ran.txt").exists()
 
 
+def test_worker_refuses_without_separate_target_identity(tmp_path: Path) -> None:
+    job = make_job(tmp_path, "print('should not run')\n")
+    result = execute_job(
+        job,
+        tmp_path / "result",
+        WorkerSettings(mode="isolated", network="disabled", ephemeral=True),
+    )
+
+    assert result["status"] == "refused"
+    assert "INSPECTION_SANDBOX_TARGET_USER is required" in result["error"]
+
+
 def test_worker_records_file_change_and_redacts_output(tmp_path: Path) -> None:
     script = "\n".join(
         [
@@ -56,7 +94,7 @@ def test_worker_records_file_change_and_redacts_output(tmp_path: Path) -> None:
             "print('token=ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')",
         ]
     )
-    result = execute_job(make_job(tmp_path, script), tmp_path / "result", ISOLATED)
+    result = execute_job(make_job(tmp_path, script), tmp_path / "result", ISOLATED, launcher=current_user_launcher)
     stdout = (tmp_path / "result" / "stdout.log").read_text(encoding="utf-8")
 
     assert result["status"] == "completed"
@@ -71,6 +109,7 @@ def test_worker_terminates_timed_out_process_tree(tmp_path: Path) -> None:
         make_job(tmp_path, "import time\ntime.sleep(20)\n", timeout=1),
         tmp_path / "result",
         ISOLATED,
+        launcher=current_user_launcher,
     )
 
     assert result["status"] == "completed"
@@ -104,3 +143,27 @@ def test_isolation_report_and_dynamic_findings() -> None:
 
     assert report["valid"] is True
     assert {item["rule_id"] for item in findings} == {"RUN-001", "RUN-002", "RUN-003"}
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() != 0,
+    reason="Requires Linux root to switch the target to an unprivileged account.",
+)
+def test_linux_secure_launcher_uses_separate_identity(tmp_path: Path) -> None:
+    import pwd
+
+    pwd.getpwnam("nobody")
+    settings = WorkerSettings(
+        mode="isolated",
+        network="disabled",
+        ephemeral=True,
+        poll_interval_ms=50,
+        target_user="nobody",
+    )
+    script = "from pathlib import Path\nPath('identity.txt').write_text('ran', encoding='utf-8')\nprint('secure target')\n"
+    result = execute_job(make_job(tmp_path, script), tmp_path / "result", settings)
+
+    assert result["status"] == "completed"
+    assert result["exit_code"] == 0
+    assert result["isolation"]["target_identity"] == "nobody"
+    assert "identity.txt" in result["file_changes"]["workspace"]["added"]
