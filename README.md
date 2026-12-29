@@ -26,6 +26,16 @@ Copy-Item -Recurse . "$env:USERPROFILE\.codex\skills\application-risk-audit"
 
 重新打开 Codex 后，可通过 `$application-risk-audit` 显式调用，也可以让 Codex 根据任务自动选择。
 
+## 豆包、DeepSeek 和通用 Agent
+
+没有 Codex Skill 自动发现能力的平台可使用 `adapters/`：
+
+- `adapters/system-prompt.zh-CN.md` 是可粘贴到系统提示词、自定义 Agent、Bot 指令或 Workflow 节点的中文审计提示词。
+- `adapters/mcp-host.example.json` 是支持本地 stdio MCP 的通用配置示例。
+- `adapters/README.zh-CN.md` 说明豆包、DeepSeek 官方入口、本地模型和第三方 Agent 宿主的接入边界。
+
+模型本身不必原生支持 MCP；真正需要支持 MCP 的是执行工具的宿主程序。只有聊天和文件上传、不能执行本地工具的入口只能按提示词分析用户提供的文本，不能直接启动 Windows MCP 进程。
+
 ## 使用示例
 
 ```text
