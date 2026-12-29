@@ -43,6 +43,7 @@ def test_worker_refuses_without_isolation_markers(tmp_path: Path) -> None:
     )
 
     assert result["status"] == "refused"
+    assert result["job_id"] == "job-test"
     assert result["refusal_code"] == "isolation_requirements_not_met"
     assert not (job / "payload" / "ran.txt").exists()
 

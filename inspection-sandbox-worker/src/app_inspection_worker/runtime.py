@@ -448,10 +448,10 @@ def execute_job(job_dir: Path, result_dir: Path, settings: WorkerSettings) -> di
     started_at = utc_now()
     local_root: Path | None = None
     try:
-        settings.assert_isolated()
         if request_path.stat().st_size > MAX_REQUEST_BYTES:
             raise ValueError("Sandbox request exceeds maximum size.")
         request = json.loads(request_path.read_text(encoding="utf-8"))
+        settings.assert_isolated()
         job_id = str(request["job_id"])
         timeout = int(request.get("timeout_seconds", 60))
         if timeout < 1 or timeout > MAX_RUNTIME_SECONDS:
