@@ -27,6 +27,7 @@ Use this skill to turn a broad request such as "check this program for risks" in
    - Dead code, duplicate code, complexity, or safe cleanup: read [references/redundancy-refactoring.md](references/redundancy-refactoring.md).
    - Missing tests, property tests, fuzzing, or crash discovery: read [references/testing-fuzzing.md](references/testing-fuzzing.md).
    - SBOM, signatures, repository hygiene, runtime assurance, or release controls: read [references/supply-chain-release.md](references/supply-chain-release.md).
+   - Evidence already lives in GitHub and read-only repository, pull-request, or security-alert context is needed: read [references/github-mcp.md](references/github-mcp.md).
    - Reporting structure, severity, confidence, and remediation tracking: read [references/reporting.md](references/reporting.md).
 4. **Collect evidence.** Record tool/version and scope, exact file and line references, configuration, request sequence, or runtime evidence. Distinguish "not found", "not tested", and "not vulnerable under tested conditions".
 5. **Triage before recommending action.** Cluster duplicates. Verify the data flow, reachable path, permissions, deployment defaults, compensating control, and false-positive explanation. Rank enabled and reachable issues above theoretical findings.

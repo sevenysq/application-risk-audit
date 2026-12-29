@@ -10,6 +10,12 @@
 
 本项目只包含方法、工具路由、安全边界和报告规范，不复制或再分发第三方工具。所有工具链接到各自上游仓库。
 
+## 可选 GitHub MCP
+
+当证据已经在 GitHub 仓库中时，可选用官方 `github/github-mcp-server` 读取仓库元数据、Pull Request 和 Code Security 告警。应使用只读模式、最小 toolset 和只覆盖目标仓库的细粒度授权。
+
+MCP 不是扫描引擎，也不是 Skill 的必需依赖。不能用 GitHub MCP 直接审查任意的本地目录，更不应为了让它“看得见”而把含凭据、内部地址、人员数据、生产记录或未公开漏洞的本地程序包上传到 GitHub。详细边界见 `references/github-mcp.md`。
+
 ## 安装
 
 将整个 `application-risk-audit` 目录放入 Codex Skills 目录，例如：
