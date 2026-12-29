@@ -39,6 +39,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 ```
 
+受控或联网受限环境可以先按已测试版本安装运行时：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+```
+
 Linux/macOS：
 
 ```bash
