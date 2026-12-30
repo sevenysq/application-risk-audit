@@ -20,6 +20,7 @@ from .sandbox_protocol import (
     ProtocolError,
     SandboxAttestation,
     SandboxResult,
+    digest_manifest_entries,
     load_public_key,
     sha256_bytes,
     sha256_json,
@@ -214,17 +215,7 @@ class InspectionService:
             raise StoreError("timeout_seconds must be between 1 and 300.")
         artifact_id = summary["artifact_id"]
         manifest = self.store.get_manifest(artifact_id)
-        payload_digest = sha256_json(
-            {
-                "files": sorted(
-                    [
-                        {"path": item["path"], "size": item["size"], "sha256": item["sha256"]}
-                        for item in manifest["files"]
-                    ],
-                    key=lambda item: item["path"],
-                )
-            }
-        )
+        payload_digest = digest_manifest_entries(manifest["files"])
         normalized_target = target.replace("\\", "/").lstrip("./")
         if normalized_target not in {entry["path"] for entry in manifest["files"]}:
             raise StoreError("Target is not present in the registered artifact manifest.")

@@ -33,7 +33,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -r inspection-mcp/requirements.lock
           python -m pip install --disable-pip-version-check -r inspection-sandbox-worker/requirements.lock
-          python -m pip install --no-deps -e inspection-mcp -e inspection-sandbox-worker -e inspection-sandbox-attestor -e inspection-release-gate
+          python -m pip install --no-deps -e inspection-sandbox-protocol -e inspection-mcp -e inspection-sandbox-worker -e inspection-sandbox-attestor -e inspection-release-gate
           python -m pip install pytest
       - name: Test
         run: |
@@ -54,7 +54,7 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check -r inspection-mcp/requirements.lock
           .venv/bin/python -m pip install --disable-pip-version-check -r inspection-sandbox-worker/requirements.lock
-          .venv/bin/python -m pip install --no-deps -e inspection-mcp -e inspection-sandbox-worker -e inspection-sandbox-attestor -e inspection-release-gate
+          .venv/bin/python -m pip install --no-deps -e inspection-sandbox-protocol -e inspection-mcp -e inspection-sandbox-worker -e inspection-sandbox-attestor -e inspection-release-gate
           .venv/bin/python -m pip install pytest
       - name: Run target as nobody
         run: sudo -E "$PWD/.venv/bin/python" -m pytest inspection-sandbox-worker/tests/test_worker.py::test_linux_secure_launcher_uses_separate_identity

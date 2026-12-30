@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import stat
 import tempfile
@@ -13,6 +12,7 @@ from typing import Any
 
 from app_inspection_mcp.config import Settings
 from app_inspection_mcp.service import InspectionService
+from app_inspection_protocol import digest_manifest_entries, payload_digest
 from . import __version__
 
 
@@ -112,45 +112,24 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _file_entry(root: Path, path: Path) -> dict[str, int | str]:
-    return {
-        "path": path.relative_to(root).as_posix(),
-        "size": path.stat().st_size,
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-    }
-
-
-def _directory_digest(root: Path) -> str:
-    files: list[dict[str, int | str]] = []
-    total = 0
-    for current, directories, names in os.walk(root, followlinks=False):
-        directories.sort()
-        current_path = Path(current)
-        for name in directories:
-            if (current_path / name).is_symlink():
-                raise ValueError("Candidate directory contains a symlink.")
-        for name in sorted(names):
-            path = current_path / name
-            if path.is_symlink() or not path.is_file():
-                raise ValueError("Candidate directory contains a non-regular file.")
-            size = path.stat().st_size
-            if len(files) >= 20_000 or total + size > 512 * 1024 * 1024 or size > 64 * 1024 * 1024:
-                raise ValueError("Candidate directory exceeds protected Gate limits.")
-            files.append(_file_entry(root, path))
-            total += size
-    return _digest({"files": files})
-
-
 def _candidate_digest(path: Path) -> str:
     resolved = path.resolve()
     if not resolved.exists():
         raise ValueError("Release candidate does not exist.")
     if resolved.is_dir():
-        return _directory_digest(resolved)
+        return payload_digest(resolved)
     if not resolved.is_file() or resolved.is_symlink():
         raise ValueError("Release candidate must be a regular file or directory.")
     if resolved.suffix.lower() != ".zip":
-        return _digest({"files": [_file_entry(resolved.parent, resolved)]})
+        return digest_manifest_entries(
+            [
+                {
+                    "path": resolved.name,
+                    "size": resolved.stat().st_size,
+                    "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
+                }
+            ]
+        )
     with tempfile.TemporaryDirectory(prefix="inspection-release-candidate-") as temporary:
         target = Path(temporary)
         with zipfile.ZipFile(resolved) as archive:
@@ -172,4 +151,4 @@ def _candidate_digest(path: Path) -> str:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(member) as source, destination.open("wb") as output:
                     shutil.copyfileobj(source, output)
-        return _directory_digest(target)
+        return payload_digest(target)

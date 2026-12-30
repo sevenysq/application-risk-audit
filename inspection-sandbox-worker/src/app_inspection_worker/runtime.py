@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import psutil
+from app_inspection_protocol import canonical_bytes, payload_digest, sha256_bytes, sha256_json
 
 from . import __version__
 from .config import IsolationError, WorkerSettings
@@ -47,18 +48,6 @@ def redact_text(value: str) -> str:
     return text
 
 
-def canonical_bytes(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def sha256_bytes(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()
-
-
-def sha256_json(value: Any) -> str:
-    return sha256_bytes(canonical_bytes(value))
-
-
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -80,15 +69,6 @@ def snapshot_tree(root: Path) -> dict[str, dict[str, int | str]]:
             relative = path.relative_to(root).as_posix()
             snapshot[relative] = {"size": path.stat().st_size, "sha256": sha256_file(path)}
     return snapshot
-
-
-def payload_digest(payload: Path) -> str:
-    snapshot = snapshot_tree(payload)
-    files = [
-        {"path": path, "size": snapshot[path]["size"], "sha256": snapshot[path]["sha256"]}
-        for path in sorted(snapshot)
-    ]
-    return sha256_json({"files": files})
 
 
 def diff_snapshot(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:

@@ -48,6 +48,8 @@ Copy-Item -Recurse . "$env:USERPROFILE\.codex\skills\application-risk-audit"
 
 `inspection-release-gate/` 是独立确定性发布门禁。它不调用 LLM，不信任 MCP verdict；只有严格验签的沙箱结果、完成的必需引擎和满足当前政策时才能输出 `allow`。MCP 始终返回 `automatic_release_authorized=false`，不拥有发布权限。
 
+`inspection-sandbox-protocol/` 是四个组件共同依赖的 canonical payload digest 实现，统一 path 规范化、完整相对路径全局排序、文件大小和 SHA-256 规则，避免跨组件摘要漂移。
+
 ## 使用示例
 
 ```text

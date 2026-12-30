@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import json
 from datetime import datetime
 from typing import Any, Literal
 
+from app_inspection_protocol import canonical_bytes, digest_manifest_entries, sha256_bytes, sha256_json
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -13,18 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class ProtocolError(ValueError):
     pass
-
-
-def canonical_bytes(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def sha256_bytes(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()
-
-
-def sha256_json(value: Any) -> str:
-    return sha256_bytes(canonical_bytes(value))
 
 
 class StrictModel(BaseModel):

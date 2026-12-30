@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
-import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +9,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from app_inspection_protocol import canonical_bytes, payload_digest, sha256_bytes, sha256_json
 
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -18,43 +17,6 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 class AttestationError(ValueError):
     pass
-
-
-def canonical_bytes(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def sha256_bytes(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()
-
-
-def sha256_json(value: Any) -> str:
-    return sha256_bytes(canonical_bytes(value))
-
-
-def payload_digest(payload_dir: Path) -> str:
-    if not payload_dir.is_dir() or payload_dir.is_symlink():
-        raise AttestationError("Exported payload directory is missing.")
-    files = []
-    for current, directories, names in os.walk(payload_dir, followlinks=False):
-        directories.sort()
-        current_path = Path(current)
-        for name in directories:
-            if (current_path / name).is_symlink():
-                raise AttestationError("Exported payload contains a symlink.")
-        for name in sorted(names):
-            path = current_path / name
-            if path.is_symlink() or not path.is_file():
-                raise AttestationError("Exported payload contains a non-regular file.")
-            relative = path.relative_to(payload_dir).as_posix()
-            files.append(
-                {
-                    "path": relative,
-                    "size": path.stat().st_size,
-                    "sha256": sha256_bytes(path.read_bytes()),
-                }
-            )
-    return sha256_json({"files": files})
 
 
 def generate_keypair(private_key_path: Path, public_key_path: Path) -> None:
