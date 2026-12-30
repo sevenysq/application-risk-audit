@@ -59,6 +59,7 @@ def signed_completed_result(tmp_path: Path, private_key, artifact, audit, job, s
         "nonce": job["nonce"],
         "request_digest": job["request_digest"],
         "payload_digest": job["payload_digest"],
+        "execution_payload_digest": job["payload_digest"],
         "status": "completed",
         "started_at": "2026-12-29T00:00:00+00:00",
         "finished_at": "2026-12-29T00:00:01+00:00",
@@ -107,7 +108,7 @@ def test_gate_denies_missing_sandbox(tmp_path: Path) -> None:
         allowed_roots=(tmp_path,),
         public_key_path=public_key,
         audit_id=audit["audit_id"],
-        candidate_manifest=service.store.get_manifest(job["artifact_id"]),
+        candidate_path=tmp_path / "source",
     )
 
     assert decision["decision"] == "deny"
@@ -123,9 +124,25 @@ def test_gate_allows_only_verified_zero_exit_evidence(tmp_path: Path) -> None:
         allowed_roots=(tmp_path,),
         public_key_path=public_key,
         audit_id=audit["audit_id"],
-        candidate_manifest=service.store.get_manifest(job["artifact_id"]),
+        candidate_path=tmp_path / "source",
     )
 
     assert decision["decision"] == "allow"
     assert decision["automatic_release_authorized"] is True
     assert job["job_id"] in decision["verified_sandbox_runs"]
+
+
+def test_gate_rejects_changed_release_candidate_bytes(tmp_path: Path) -> None:
+    data, public_key, private_key, service, audit, job, spool = setup_audit(tmp_path)
+    signed_completed_result(tmp_path, private_key, {"artifact_id": job["artifact_id"]}, audit, job, spool)
+    (tmp_path / "source" / "tool.py").write_text("print('changed')\n", encoding="utf-8")
+    decision = evaluate(
+        data_dir=data,
+        allowed_roots=(tmp_path,),
+        public_key_path=public_key,
+        audit_id=audit["audit_id"],
+        candidate_path=tmp_path / "source",
+    )
+
+    assert decision["decision"] == "deny"
+    assert any("does not match release candidate" in reason for reason in decision["reasons"])

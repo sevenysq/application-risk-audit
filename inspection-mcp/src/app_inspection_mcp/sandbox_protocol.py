@@ -98,6 +98,7 @@ class SandboxResult(StrictModel):
     nonce: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     payload_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    execution_payload_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     status: Literal["completed", "refused", "failed"]
     started_at: datetime
     finished_at: datetime
@@ -131,6 +132,8 @@ class SandboxResult(StrictModel):
                 raise ValueError("completed result requires valid isolation")
             if self.exit_code is None or self.timed_out is None or self.target is None or self.platform is None:
                 raise ValueError("completed result lacks required runtime fields")
+            if self.execution_payload_digest != self.payload_digest:
+                raise ValueError("completed result execution payload digest mismatch")
         else:
             if not self.error:
                 raise ValueError("non-completed result requires error")

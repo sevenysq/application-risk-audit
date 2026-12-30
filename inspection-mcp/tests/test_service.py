@@ -132,6 +132,7 @@ def test_sandbox_job_queue_and_bounded_pass_report(tmp_path: Path) -> None:
         "nonce": job["nonce"],
         "request_digest": job["request_digest"],
         "payload_digest": job["payload_digest"],
+        "execution_payload_digest": job["payload_digest"],
         "status": "completed",
         "started_at": "2026-12-29T00:00:00+00:00",
         "finished_at": "2026-12-29T00:00:01+00:00",

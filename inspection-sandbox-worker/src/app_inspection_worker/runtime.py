@@ -716,6 +716,17 @@ def execute_job(
         for directory in (home, temp, target_io):
             directory.mkdir(parents=True)
         _copy_tree_no_symlinks(payload, workspace)
+        execution_payload_digest = payload_digest(workspace)
+        if execution_payload_digest != expected_payload_digest:
+            refused = _refused_result(
+                request,
+                started_at,
+                "execution_payload_digest_mismatch",
+                "The copied execution workspace does not match the expected payload digest.",
+                settings,
+            )
+            _write_result(result_dir, refused)
+            return refused
         if launcher is None:
             _prepare_target_directories(work_root, settings)
         target = (workspace / Path(*relative_target.split("/"))).resolve()
@@ -787,6 +798,7 @@ def execute_job(
             "nonce": nonce,
             "request_digest": request_digest,
             "payload_digest": expected_payload_digest,
+            "execution_payload_digest": execution_payload_digest,
             "status": "completed",
             "started_at": started_at,
             "finished_at": utc_now(),

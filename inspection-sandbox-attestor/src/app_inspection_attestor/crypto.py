@@ -142,6 +142,8 @@ def validate_result_binding(request: dict[str, Any], result: dict[str, Any]) -> 
         for required in ("exit_code", "timed_out", "processes", "connections", "file_changes", "dynamic_findings"):
             if required not in result:
                 raise AttestationError(f"Completed result is missing: {required}")
+        if result.get("execution_payload_digest") != request["payload_digest"]:
+            raise AttestationError("Execution payload digest does not match the request.")
     else:
         if not result.get("error"):
             raise AttestationError("Non-completed result must include an error.")

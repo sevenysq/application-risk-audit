@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "application-inspection-release-gate"
-version = "0.1.1"
+version = "0.1.2"
 description = "Deterministic fail-closed release gate for verified inspection evidence"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-  "application-inspection-mcp==0.2.1",
+  "application-inspection-mcp==0.2.2",
   "cryptography==51.0.1",
 ]
 

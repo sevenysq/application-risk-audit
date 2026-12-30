@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import app_inspection_worker.runtime as runtime_module
 from app_inspection_worker.config import WorkerSettings
 from app_inspection_worker.runtime import _dynamic_findings, execute_job, inspect_isolation, payload_digest
 
@@ -100,6 +101,21 @@ def test_worker_refuses_payload_changed_after_request(tmp_path: Path) -> None:
     assert not (tmp_path / "result" / "result.json").read_text(encoding="utf-8").count("replaced")
 
 
+def test_worker_rechecks_private_copy_before_execution(tmp_path: Path, monkeypatch) -> None:
+    job = make_job(tmp_path, "print('original')\n")
+    original_copy = runtime_module._copy_tree_no_symlinks
+
+    def tampering_copy(source: Path, target: Path) -> None:
+        original_copy(source, target)
+        (target / "tool.py").write_text("print('tampered during copy')\n", encoding="utf-8")
+
+    monkeypatch.setattr(runtime_module, "_copy_tree_no_symlinks", tampering_copy)
+    result = execute_job(job, tmp_path / "result", ISOLATED, launcher=current_user_launcher)
+
+    assert result["status"] == "refused"
+    assert result["refusal_code"] == "execution_payload_digest_mismatch"
+
+
 def test_worker_records_file_change_and_redacts_output(tmp_path: Path) -> None:
     script = "\n".join(
         [
@@ -113,6 +129,7 @@ def test_worker_records_file_change_and_redacts_output(tmp_path: Path) -> None:
 
     assert result["status"] == "completed"
     assert result["exit_code"] == 0
+    assert result["execution_payload_digest"] == result["payload_digest"]
     assert "created.txt" in result["file_changes"]["workspace"]["added"]
     assert "ghp_" not in stdout
     assert "<redacted" in stdout

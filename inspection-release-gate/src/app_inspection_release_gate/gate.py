@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import stat
+import tempfile
+import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from app_inspection_mcp.config import Settings
@@ -29,7 +34,7 @@ def evaluate(
     allowed_roots: tuple[Path, ...],
     public_key_path: Path,
     audit_id: str,
-    candidate_manifest: dict[str, Any],
+    candidate_path: Path,
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     selected = {**DEFAULT_POLICY, **(policy or {})}
@@ -77,17 +82,7 @@ def evaluate(
                     )
     if audit.get("status") == "failed":
         reasons.append("static audit failed")
-    candidate_digest = _digest(
-        {
-            "files": sorted(
-                [
-                    {"path": item["path"], "size": item["size"], "sha256": item["sha256"]}
-                    for item in candidate_manifest.get("files", [])
-                ],
-                key=lambda item: item["path"],
-            )
-        }
-    )
+    candidate_digest = _candidate_digest(candidate_path)
     for run in verified_runs:
         if run.get("payload_digest") != candidate_digest:
             reasons.append(f"verified sandbox payload does not match release candidate: {run.get('job_id')}")
@@ -102,6 +97,7 @@ def evaluate(
         "artifact_id": audit.get("artifact_id"),
         "audit_id": audit_id,
         "artifact_digest": candidate_digest,
+        "candidate_path": str(candidate_path.resolve()),
         "policy": selected,
         "policy_digest": _digest(selected),
         "verified_sandbox_runs": [run.get("job_id") for run in verified_runs],
@@ -114,3 +110,66 @@ def evaluate(
 def _digest(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _file_entry(root: Path, path: Path) -> dict[str, int | str]:
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "size": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _directory_digest(root: Path) -> str:
+    files: list[dict[str, int | str]] = []
+    total = 0
+    for current, directories, names in os.walk(root, followlinks=False):
+        directories.sort()
+        current_path = Path(current)
+        for name in directories:
+            if (current_path / name).is_symlink():
+                raise ValueError("Candidate directory contains a symlink.")
+        for name in sorted(names):
+            path = current_path / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Candidate directory contains a non-regular file.")
+            size = path.stat().st_size
+            if len(files) >= 20_000 or total + size > 512 * 1024 * 1024 or size > 64 * 1024 * 1024:
+                raise ValueError("Candidate directory exceeds protected Gate limits.")
+            files.append(_file_entry(root, path))
+            total += size
+    return _digest({"files": files})
+
+
+def _candidate_digest(path: Path) -> str:
+    resolved = path.resolve()
+    if not resolved.exists():
+        raise ValueError("Release candidate does not exist.")
+    if resolved.is_dir():
+        return _directory_digest(resolved)
+    if not resolved.is_file() or resolved.is_symlink():
+        raise ValueError("Release candidate must be a regular file or directory.")
+    if resolved.suffix.lower() != ".zip":
+        return _digest({"files": [_file_entry(resolved.parent, resolved)]})
+    with tempfile.TemporaryDirectory(prefix="inspection-release-candidate-") as temporary:
+        target = Path(temporary)
+        with zipfile.ZipFile(resolved) as archive:
+            count = 0
+            total = 0
+            for member in archive.infolist():
+                if member.is_dir():
+                    continue
+                if member.flag_bits & 0x1 or stat.S_ISLNK(member.external_attr >> 16):
+                    raise ValueError("Candidate ZIP contains encrypted entries or symlinks.")
+                relative = PurePosixPath(member.filename.replace("\\", "/"))
+                if relative.is_absolute() or ".." in relative.parts or any(":" in part for part in relative.parts):
+                    raise ValueError("Candidate ZIP contains an unsafe member path.")
+                count += 1
+                total += member.file_size
+                if count > 20_000 or total > 512 * 1024 * 1024 or member.file_size > 64 * 1024 * 1024:
+                    raise ValueError("Candidate ZIP exceeds protected Gate limits.")
+                destination = target.joinpath(*relative.parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as source, destination.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+        return _directory_digest(target)
